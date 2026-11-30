@@ -4773,8 +4773,8 @@ async function listarPenalidades() {
             <td style="max-width:280px;white-space:pre-wrap;">${escapeHtml(String(p.motivo || ''))}</td>
             <td style="text-align:center;white-space:nowrap;">${archivosHtml}</td>
             <td class="editor-only" style="text-align:right;white-space:nowrap;">
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Editar penalidad (agregar o cambiar enlace)" onclick="editarPenalidad(${Number(p.id)})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar penalidad" onclick="eliminarPenalidad(${Number(p.id)})"><i class="fa-solid fa-trash"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Editar penalidad (agregar o cambiar enlace)" data-id="${escapeHtml(String(p.id))}" onclick="editarPenalidad(this.dataset.id)"><i class="fa-solid fa-pen-to-square"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar penalidad" data-id="${escapeHtml(String(p.id))}" onclick="eliminarPenalidad(this.dataset.id)"><i class="fa-solid fa-trash"></i></button>
             </td>
         </tr>`;
     }).join('');
@@ -4788,10 +4788,23 @@ function abrirPdfPenalidad(id, indice) {
     abrirArchivoAdjunto(pdf.nombre, pdf.archivo);
 }
 
+async function obtenerPenalidadPorId(id) {
+    const claveTexto = String(id ?? '').trim();
+    if (!claveTexto) return null;
+
+    const porClaveTexto = await obtenerPorId('penalidades', claveTexto);
+    if (porClaveTexto) return porClaveTexto;
+
+    const claveNumerica = Number(claveTexto);
+    if (!Number.isSafeInteger(claveNumerica) || String(claveNumerica) !== claveTexto) return null;
+    return obtenerPorId('penalidades', claveNumerica);
+}
+
 /** Elimina una penalidad y sus PDFs, con el modal de confirmación de la app. */
 async function eliminarPenalidad(id) {
     if (!puedeEditar()) return;
-    const penalidad = await obtenerPorId('penalidades', id);
+    const penalidad = await obtenerPenalidadPorId(id);
+    const idPenalidad = penalidad ? penalidad.id : id;
     const etiqueta = penalidad
         ? `${penalidad.nombre || ''} ${penalidad.apellido || ''}`.trim()
         : '';
@@ -4805,10 +4818,16 @@ async function eliminarPenalidad(id) {
     if (!confirmado) return;
 
     const adjuntos = await getTodos('adjuntos');
-    for (const adj of adjuntos.filter(a => Number(a.penalidadId) === Number(id))) {
+    const adjuntosPenalidad = adjuntos.filter(a => {
+        const idAdjunto = Number(a.penalidadId);
+        const idActual = Number(idPenalidad);
+        if (Number.isFinite(idAdjunto) && Number.isFinite(idActual)) return idAdjunto === idActual;
+        return String(a.penalidadId) === String(idPenalidad);
+    });
+    for (const adj of adjuntosPenalidad) {
         await eliminar('adjuntos', adj.id);
     }
-    await eliminar('penalidades', id);
+    await eliminar('penalidades', idPenalidad);
     mostrarToast('Penalidad eliminada correctamente.');
     await listarPenalidades();
 }
@@ -4819,7 +4838,7 @@ async function eliminarPenalidad(id) {
  */
 async function editarPenalidad(id) {
     if (!puedeEditar()) return;
-    const p = await obtenerPorId('penalidades', Number(id));
+    const p = await obtenerPenalidadPorId(id);
     if (!p) { mostrarToast('La penalidad seleccionada no existe.', 'error'); return; }
 
     // Rellena los datalists de categoría y sanción por si el usuario quiere cambiarlos.
@@ -4853,7 +4872,7 @@ async function editarPenalidad(id) {
 async function guardarEdicionPenalidad() {
     if (!puedeEditar()) return;
     const modal = document.getElementById('modal-editar-penalidad');
-    const id = Number(modal.dataset.penalidadId);
+    const id = modal.dataset.penalidadId;
     if (!id) { mostrarToast('No se pudo identificar la penalidad a editar.', 'error'); return; }
 
     const nombre = document.getElementById('editar-penalidad-nombre').value.trim();
@@ -4884,10 +4903,14 @@ async function guardarEdicionPenalidad() {
 
     try {
         // Se parte del registro existente para no perder campos de creación ni versionado.
-        const existente = await obtenerPorId('penalidades', id) || {};
+        const existente = await obtenerPenalidadPorId(id);
+        if (!existente) {
+            mostrarToast('La penalidad seleccionada ya no existe.', 'error');
+            return;
+        }
         const idGuardado = await guardar('penalidades', {
             ...existente,
-            id,
+            id: existente.id,
             nombre, apellido, dni,
             nroAuto: Number(nroAuto),
             categoria, sancion, motivo,
