@@ -5049,8 +5049,8 @@ function renderAutorizacionesPagina() {
             <td>${escapeHtml(String(a.categoria || ''))}</td>
             <td style="text-align:center;white-space:nowrap;">${enlace}</td>
             <td class="editor-only" style="text-align:right;white-space:nowrap;">
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;margin-right:0.35rem;" title="Editar autorización (agregar o cambiar enlace)" onclick="editarAutorizacion(${Number(a.id)})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar autorización" onclick="eliminarAutorizacion(${Number(a.id)})"><i class="fa-solid fa-trash"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;margin-right:0.35rem;" title="Editar autorización (agregar o cambiar enlace)" data-id="${escapeHtml(String(a.id))}" onclick="editarAutorizacion(this.dataset.id)"><i class="fa-solid fa-pen-to-square"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar autorización" data-id="${escapeHtml(String(a.id))}" onclick="eliminarAutorizacion(this.dataset.id)"><i class="fa-solid fa-trash"></i></button>
             </td>
         </tr>`;
         fragment.appendChild(tr);
@@ -5091,10 +5091,22 @@ function autorizacionBuscarDebounced() {
     }, 300);
 }
 
+async function obtenerAutorizacionPorId(id) {
+    const claveTexto = String(id ?? '').trim();
+    if (!claveTexto) return null;
+
+    const porClaveTexto = await obtenerPorId('autorizaciones', claveTexto);
+    if (porClaveTexto) return porClaveTexto;
+
+    const claveNumerica = Number(claveTexto);
+    if (!Number.isSafeInteger(claveNumerica) || String(claveNumerica) !== claveTexto) return null;
+    return obtenerPorId('autorizaciones', claveNumerica);
+}
+
 /** Elimina una autorización, con el modal de confirmación de la app. */
 async function eliminarAutorizacion(id) {
     if (!puedeEditar()) return;
-    const autorizacion = await obtenerPorId('autorizaciones', id);
+    const autorizacion = await obtenerAutorizacionPorId(id);
     const etiqueta = autorizacion
         ? `${autorizacion.nombre || ''} ${autorizacion.apellido || ''}`.trim()
         : '';
@@ -5107,7 +5119,7 @@ async function eliminarAutorizacion(id) {
     );
     if (!confirmado) return;
 
-    await eliminar('autorizaciones', id);
+    await eliminar('autorizaciones', autorizacion ? autorizacion.id : id);
     mostrarToast('Autorización eliminada correctamente.');
     await listarAutorizaciones();
 }
@@ -5119,7 +5131,7 @@ async function eliminarAutorizacion(id) {
  */
 async function editarAutorizacion(id) {
     if (!puedeEditar()) return;
-    const a = await obtenerPorId('autorizaciones', Number(id));
+    const a = await obtenerAutorizacionPorId(id);
     if (!a) { mostrarToast('La autorización seleccionada no existe.', 'error'); return; }
 
     // Rellena el datalist de categorías por si el usuario quiere elegir otra.
@@ -5146,7 +5158,7 @@ async function editarAutorizacion(id) {
 async function guardarEdicionAutorizacion() {
     if (!puedeEditar()) return;
     const modal = document.getElementById('modal-editar-autorizacion');
-    const id = Number(modal.dataset.autorizacionId);
+    const id = modal.dataset.autorizacionId;
     if (!id) { mostrarToast('No se pudo identificar la autorización a editar.', 'error'); return; }
 
     const nombre = document.getElementById('editar-autorizacion-nombre').value.trim();
@@ -5165,10 +5177,14 @@ async function guardarEdicionAutorizacion() {
 
     try {
         // Se parte del registro existente para no perder campos de creación ni versionado.
-        const existente = await obtenerPorId('autorizaciones', id) || {};
+        const existente = await obtenerAutorizacionPorId(id);
+        if (!existente) {
+            mostrarToast('La autorización seleccionada ya no existe.', 'error');
+            return;
+        }
         const idGuardado = await guardar('autorizaciones', {
             ...existente,
-            id,
+            id: existente.id,
             nombre, apellido, categoria,
             enlaceArchivo,
             fechaModificacion: new Date().toISOString(),
