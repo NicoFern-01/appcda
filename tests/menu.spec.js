@@ -367,6 +367,88 @@ test.describe('Menú lateral — submenús desplegables', () => {
     expect(erroresPagina, `Excepciones JS:\n${erroresPagina.join('\n')}`).toEqual([]);
   });
 
+  test('Penalidades: edita IDs numéricos antiguos y UUID sin duplicar registros', async ({ page }) => {
+    const erroresPagina = [];
+    page.on('pageerror', (err) => erroresPagina.push(err.message));
+    await prepararMenu(page);
+
+    await page.locator('#menu-pilotos').click();
+    await page.locator('.submenu-item[data-view="penalidades"]').click();
+
+    await page.evaluate(async (registros) => {
+      const db = await window.openDB();
+      const tx = db.transaction(['penalidades'], 'readwrite');
+      const store = tx.objectStore('penalidades');
+      registros.forEach((registro) => store.put(registro));
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+      await window.listarPenalidades();
+    }, [
+      {
+        id: 73,
+        nombre: 'Legado',
+        apellido: 'Numérico',
+        dni: '30123456',
+        nroAuto: 12,
+        categoria: 'TC2000',
+        sancion: 'Prueba',
+        motivo: 'Registro de prueba',
+        fechaInicio: '2026-03-10',
+        fechaFin: '',
+        enlaceArchivo: '',
+      },
+      {
+        id: 'e2e-penalty-uuid-1',
+        nombre: 'Nuevo',
+        apellido: 'UUID',
+        dni: '30123457',
+        nroAuto: 13,
+        categoria: 'TC2000',
+        sancion: 'Prueba',
+        motivo: 'Registro de prueba',
+        fechaInicio: '2026-03-11',
+        fechaFin: '',
+        enlaceArchivo: '',
+      },
+    ]);
+
+    const editar = async (id, apellido, enlace) => {
+      await page.locator(`#penalidades-table-body button[data-id="${id}"][title^="Editar penalidad"]`).click();
+      await expect(page.locator('#modal-editar-penalidad')).toHaveClass(/active/);
+      await expect(page.locator('#editar-penalidad-apellido')).toHaveValue(apellido);
+      await page.fill('#editar-penalidad-enlace', enlace);
+      await page.locator('#editar-penalidad-btn-guardar').click();
+      await expect(page.locator('#modal-editar-penalidad')).not.toHaveClass(/active/);
+      await expect(page.locator('#penalidades-table-body tr')).toHaveCount(2);
+      await expect(page.locator('#penalidades-table-body tr').filter({ hasText: apellido })
+        .locator('a[title="Ver archivos"]')).toHaveAttribute('href', enlace);
+    };
+
+    await editar(
+      '73',
+      'Numérico',
+      'https://drive.google.com/drive/folders/penalidad-legada'
+    );
+    await editar(
+      'e2e-penalty-uuid-1',
+      'UUID',
+      'https://drive.google.com/drive/folders/penalidad-uuid'
+    );
+
+    const resultado = await page.evaluate(async () => {
+      const persistencia = window.__CDA_MODULES__.persistencia;
+      const legado = await persistencia.obtenerPorId('penalidades', 73);
+      const uuid = await persistencia.obtenerPorId('penalidades', 'e2e-penalty-uuid-1');
+      const otroModulo = await persistencia.guardar('competencias', { id: 73 });
+      return { legadoId: legado.id, uuidId: uuid.id, otroModulo };
+    });
+    expect(resultado).toEqual({ legadoId: 73, uuidId: 'e2e-penalty-uuid-1', otroModulo: null });
+    expect(erroresPagina, `Excepciones JS:\n${erroresPagina.join('\n')}`).toEqual([]);
+  });
+
   test('Pilotos > Autorizaciones: submenú, alta manual, "Ver Archivos" y baja', async ({ page }) => {
     const erroresPagina = [];
     page.on('pageerror', (err) => erroresPagina.push(err.message));
@@ -444,6 +526,64 @@ test.describe('Menú lateral — submenús desplegables', () => {
     await page.locator('#alerta-btn-confirmar').click();
     await expect(page.locator('#lista-categorias-auth')).not.toContainText(CAT2);
 
+    expect(erroresPagina, `Excepciones JS:\n${erroresPagina.join('\n')}`).toEqual([]);
+  });
+
+  test('Autorizaciones: edita IDs numéricos antiguos y UUID sin duplicar registros', async ({ page }) => {
+    const erroresPagina = [];
+    page.on('pageerror', (err) => erroresPagina.push(err.message));
+    await prepararMenu(page);
+
+    await page.locator('#menu-pilotos').click();
+    await page.locator('.submenu-item[data-view="autorizaciones"]').click();
+
+    await page.evaluate(async (registros) => {
+      const db = await window.openDB();
+      const tx = db.transaction(['autorizaciones'], 'readwrite');
+      const store = tx.objectStore('autorizaciones');
+      registros.forEach((registro) => store.put(registro));
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+      await window.listarAutorizaciones();
+    }, [
+      { id: 73, nombre: 'Legado', apellido: 'Numérico', categoria: 'TC2000', enlaceArchivo: '' },
+      { id: 'e2e-auth-uuid-1', nombre: 'Nuevo', apellido: 'UUID', categoria: 'TC2000', enlaceArchivo: '' },
+    ]);
+
+    const editar = async (id, apellido, enlace) => {
+      await page.locator(`#autorizaciones-table-body button[data-id="${id}"][title^="Editar autorización"]`).click();
+      await expect(page.locator('#modal-editar-autorizacion')).toHaveClass(/active/);
+      await expect(page.locator('#editar-autorizacion-apellido')).toHaveValue(apellido);
+      await page.fill('#editar-autorizacion-enlace', enlace);
+      await page.locator('#editar-autorizacion-btn-guardar').click();
+      await expect(page.locator('#modal-editar-autorizacion')).not.toHaveClass(/active/);
+      await expect(page.locator('#autorizaciones-table-body tr')).toHaveCount(2);
+      await expect(page.locator('#autorizaciones-table-body tr').filter({ hasText: apellido })
+        .locator('a[title="Ver archivos"]')).toHaveAttribute('href', enlace);
+    };
+
+    await editar(
+      '73',
+      'Numérico',
+      'https://acacloud-my.sharepoint.com/:b:/g/personal/legacy-document'
+    );
+    await editar(
+      'e2e-auth-uuid-1',
+      'UUID',
+      'https://acacloud-my.sharepoint.com/:b:/g/personal/new-document'
+    );
+
+    const resultado = await page.evaluate(async () => {
+      const persistencia = window.__CDA_MODULES__.persistencia;
+      const legado = await persistencia.obtenerPorId('autorizaciones', 73);
+      const uuid = await persistencia.obtenerPorId('autorizaciones', 'e2e-auth-uuid-1');
+      const otroModulo = await persistencia.guardar('competencias', { id: 73 });
+      return { legadoId: legado.id, uuidId: uuid.id, otroModulo };
+    });
+    expect(resultado).toEqual({ legadoId: 73, uuidId: 'e2e-auth-uuid-1', otroModulo: null });
     expect(erroresPagina, `Excepciones JS:\n${erroresPagina.join('\n')}`).toEqual([]);
   });
 
