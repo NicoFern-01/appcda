@@ -200,14 +200,12 @@ export async function guardar(storeName, item) {
         bytes.subarray(10).join('');
     }
   } else {
-    // Ya tiene id: preservarlo sin conversion numérica (UUID string).
-    if (typeof item.id !== 'string') {
-      // Si viene como number y no es UUID, rechazamos.
-      if (typeof item.id === 'number') {
-        // Solo aceptar si es un UUID válido (string)
-        console.warn('[persistencia] ID numérico rechazado para ' + storeName + ': ' + item.id);
-        return null;
-      }
+    // Preserve UUIDs and numeric IDs used by legacy authorization and penalty records.
+    const permiteIdNumerico = storeName === 'autorizaciones' || storeName === 'penalidades';
+    if (typeof item.id === 'number' &&
+        (!permiteIdNumerico || !Number.isSafeInteger(item.id) || item.id <= 0)) {
+      console.warn('[persistencia] ID numérico rechazado para ' + storeName + ': ' + item.id);
+      return null;
     }
   }
 
