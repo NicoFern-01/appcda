@@ -7451,6 +7451,15 @@ function recolectarPermisosDelModal() {
     const permisos = {};
     const container = document.getElementById('usuario-permisos-container');
     if (!container) return permisos;
+    // Todo módulo presente en la grilla queda registrado aunque no tenga nada
+    // tildado ({}). Sin esto, un módulo destildado por completo desaparecía del
+    // objeto y normalizarPermisos() lo reponía desde el preset del rol
+    // (designaciones-personal volvía a quedar activo al "desasignarlo").
+    container.querySelectorAll('input[data-modulo][data-funcion]').forEach(cb => {
+        const fila = _filaDeCheckbox(cb);
+        if (fila && fila.style.display === 'none') return;
+        permisos[cb.dataset.modulo] ||= {};
+    });
     container.querySelectorAll('input[data-modulo][data-funcion]:checked').forEach(cb => {
         const fila = _filaDeCheckbox(cb);
         if (fila && fila.style.display === 'none') return; // fila oculta (configuracion no-admin)
