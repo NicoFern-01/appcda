@@ -801,7 +801,8 @@ async function renderDashboard() {
             plugins: {
                 // Punto circular en la leyenda: el color del punto es el mismo
                 // que el del sector, así se cruzan sin leer dos veces.
-                legend: { position: 'right', labels: { color: cssVar('--text-secondary'), usePointStyle: true, pointStyle: 'circle', boxWidth: 8, padding: 14, font: { family: 'Outfit' } } },
+                // En pantallas angostas la leyenda va abajo para que los nombres largos no se corten.
+                legend: { position: window.innerWidth <= 768 ? 'bottom' : 'right', labels: { color: cssVar('--text-secondary'), usePointStyle: true, pointStyle: 'circle', boxWidth: 8, padding: window.innerWidth <= 768 ? 10 : 14, font: { family: 'Outfit' } } },
                 tooltip: { callbacks: { label: (ctx) => ` $${ctx.raw.toLocaleString()}` } }
             }
         }
@@ -10994,7 +10995,7 @@ async function renderDashboardInventario() {
             cutout: '62%',
             plugins: {
                 // Punto circular con el color del sector: se cruza sin releer.
-                legend: { position: 'right', labels: { color: cssVar('--text-secondary'), usePointStyle: true, pointStyle: 'circle', boxWidth: 8, padding: 12, font: { size: 11, family: 'Outfit' } } }
+                legend: { position: window.innerWidth <= 768 ? 'bottom' : 'right', labels: { color: cssVar('--text-secondary'), usePointStyle: true, pointStyle: 'circle', boxWidth: 8, padding: window.innerWidth <= 768 ? 8 : 12, font: { size: 11, family: 'Outfit' } } }
             }
         }
     });

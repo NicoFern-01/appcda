@@ -172,6 +172,27 @@ aside {
     -webkit-text-fill-color: transparent;
 }
 
+/* Menú hamburguesa (solo móvil): en escritorio el botón y el overlay no existen
+   y el panel es transparente (display:contents) para no alterar el layout del aside. */
+.btn-menu-movil,
+.menu-movil-overlay {
+    display: none;
+}
+
+/* Ícono de 3 rayas dibujado con CSS (no depende de Font Awesome). */
+.btn-menu-movil-barras {
+    display: block;
+    width: 22px;
+    height: 2px;
+    border-radius: 2px;
+    background: currentColor;
+    box-shadow: 0 -7px 0 currentColor, 0 7px 0 currentColor;
+}
+
+.menu-movil-panel {
+    display: contents;
+}
+
 .menu-list {
     list-style: none;
     padding: 1rem 0.75rem;
@@ -1780,20 +1801,97 @@ tr:hover td {
     #app-main {
         flex-direction: column;
     }
+    /* Barra superior sticky con hamburguesa; el menú vive en un drawer fijo. */
     aside {
         width: 100%;
-        height: auto;
+        height: calc(56px + env(safe-area-inset-top, 0px));
         position: sticky;
         top: 0;
         z-index: 200;
+        flex-direction: row;
+        align-items: center;
+        gap: 0.25rem;
+        padding: 0 0.5rem;
+        padding-top: env(safe-area-inset-top);
+        box-sizing: border-box;
         border-right: none;
         border-bottom: 1px solid var(--border-color);
-        max-height: 100vh;
+        overflow: visible;
+    }
+    .btn-menu-movil {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        flex-shrink: 0;
+        background: transparent;
+        border: none;
+        border-radius: 8px;
+        color: var(--text-primary);
+        font-size: 1.3rem;
+        cursor: pointer;
+    }
+    .btn-menu-movil:focus-visible {
+        outline: 2px solid var(--accent-blue);
+        outline-offset: 2px;
+    }
+    .menu-movil-overlay {
+        display: block;
+        position: fixed;
+        inset: 0;
+        z-index: 1;
+        background: rgba(0, 0, 0, 0.5);
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.25s ease, visibility 0s linear 0.25s;
+    }
+    .menu-movil-panel {
+        display: flex;
+        flex-direction: column;
+        position: fixed;
+        top: 0;
+        left: 0;
+        z-index: 2;
+        height: 100vh;
+        height: 100dvh;
+        width: min(86vw, 320px);
+        background-color: var(--bg-secondary);
+        border-right: 1px solid var(--border-color);
         overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        padding-top: env(safe-area-inset-top);
+        padding-bottom: env(safe-area-inset-bottom);
+        transform: translateX(-100%);
+        visibility: hidden;
+        transition: transform 0.25s ease, visibility 0s linear 0.25s;
+    }
+    body.menu-movil-abierto {
+        overflow: hidden;
+    }
+    body.menu-movil-abierto .menu-movil-overlay {
+        opacity: 1;
+        visibility: visible;
+        transition: opacity 0.25s ease, visibility 0s;
+    }
+    body.menu-movil-abierto .menu-movil-panel {
+        transform: translateX(0);
+        visibility: visible;
+        transition: transform 0.25s ease, visibility 0s;
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .menu-movil-overlay,
+        .menu-movil-panel,
+        body.menu-movil-abierto .menu-movil-overlay,
+        body.menu-movil-abierto .menu-movil-panel {
+            transition: none;
+        }
     }
     .brand {
-        padding: 0.75rem 1rem;
+        padding: 0.25rem 0.5rem;
         min-height: 48px;
+        border-bottom: none;
     }
     .brand-name {
         font-size: 1rem;
@@ -1803,16 +1901,15 @@ tr:hover td {
         height: 28px;
     }
     .menu-list {
-        flex-direction: row;
-        padding: 0.4rem 0.75rem;
-        overflow-x: auto;
+        padding: 0.75rem;
         gap: 0.25rem;
+        flex: 1 0 auto;
+        overflow: visible;
     }
     .menu-item {
-        padding: 0.4rem 0.6rem;
-        font-size: 0.8rem;
-        white-space: nowrap;
-        min-height: 40px; /* objetivo táctil */
+        padding: 0.5rem 0.75rem;
+        font-size: 0.95rem;
+        min-height: 44px; /* objetivo táctil */
         align-items: center;
     }
     #btn-cambiar-password,
@@ -1847,10 +1944,25 @@ tr:hover td {
         width: 20px;
     }
     .submenu {
-        padding-left: 0.5rem;
+        padding-left: 1.25rem;
+    }
+    .submenu .menu-item {
+        font-size: 0.9rem;
     }
     .sidebar-user {
-        padding: 0.5rem 1rem;
+        padding: 0.75rem 1rem;
+        flex-shrink: 0;
+        position: sticky;
+        bottom: 0;
+        background-color: var(--bg-secondary);
+    }
+    /* Dashboard: tabla "Gasto Acumulado Mes a Mes" con scroll horizontal y sin "…" en importes. */
+    #dash-acumulado-card table {
+        min-width: 560px;
+    }
+    #dash-acumulado-card table td,
+    #dash-acumulado-card table th {
+        text-overflow: clip;
     }
     main {
         margin-left: 0;

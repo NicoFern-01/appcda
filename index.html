@@ -68,10 +68,17 @@
 
         <!-- SIDEBAR -->
         <aside>
+            <!-- Móvil (≤768px): barra superior con botón hamburguesa. Oculto en escritorio. -->
+            <button type="button" id="btn-menu-movil" class="btn-menu-movil" aria-label="Abrir menú" aria-controls="menu-movil-panel" aria-expanded="false">
+                <span class="btn-menu-movil-barras" aria-hidden="true"></span>
+            </button>
             <div class="brand">
                 <img src="logo_cda.png" alt="Logo CDA" class="sidebar-logo-img">
                 <span class="brand-name">Control CDA</span>
             </div>
+            <div id="menu-movil-overlay" class="menu-movil-overlay" aria-hidden="true"></div>
+            <!-- Panel: en escritorio es transparente (display:contents); en móvil es el drawer. -->
+            <div id="menu-movil-panel" class="menu-movil-panel">
             <ul class="menu-list" id="menu-list">
                 <!-- El menú se renderiza dinámicamente según los permisos del usuario.
                      Ver renderizarMenuLateral(usuario) en app.js (usa CATALOGO_MODULOS
@@ -94,6 +101,7 @@
                     <i class="fa-solid fa-right-from-bracket"></i>
                 </button>
             </div>
+            </div><!-- fin #menu-movil-panel -->
         </aside>
 
         <!-- MAIN CONTENT -->

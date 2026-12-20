@@ -29,6 +29,7 @@ import { views } from './views/index.js';
 import designacionesPersonalService from './services/designacionesPersonalService.js';
 import * as controlAavService from './services/controlAavService.js';
 import * as inactividadService from './services/inactividadService.js';
+import { initMenuMovil } from './services/menuMovil.js';
 
 // Registrar los adaptadores de vistas en el router (idempotente y seguro).
 VIEW_IDS.forEach((id) => {
@@ -65,6 +66,7 @@ function boot() {
   try {
     // Reflejar la sesión que app.js ya estableció (o null si aún no hay).
     syncStoreFromGlobal();
+    initMenuMovil();
     // Pre-cargar la config desde .env (para logs y futuras fases).
     // eslint-disable-next-line no-unused-vars
     const config = getFirebaseConfig();
