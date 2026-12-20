@@ -1611,8 +1611,8 @@
                             <button type="button" class="btn btn-secondary" id="btn-exportar-xls-aav" onclick="exportarControlAavXls()"><i class="fa-solid fa-file-excel"></i> Exportar XLS</button>
                         </div>
                     </div>
-                    <div class="table-responsive">
-                        <table>
+                    <div class="table-responsive aav-tabla-scroll">
+                        <table class="aav-tabla">
                             <thead>
                                 <tr>
                                     <th>Factura</th>
@@ -1637,11 +1637,11 @@
                         <table>
                             <thead>
                                 <tr>
-                                    <th style="width:15%;">Fecha</th>
+                                    <th style="width:20%;">Resumen (nombre)</th>
                                     <th style="width:12%;">Usuario</th>
                                     <th style="width:10%;">Modo</th>
                                     <th style="width:33%;">Resumen</th>
-                                    <th style="width:30%;text-align:right;">Acciones</th>
+                                    <th style="width:25%;text-align:right;">Acciones</th>
                                 </tr>
                             </thead>
                             <tbody id="aav-historial-body"></tbody>

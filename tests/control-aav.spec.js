@@ -561,3 +561,59 @@ test.describe('Funcion control AAV — persistencia compacta, historial y permis
     expect(r.toasts.some((t) => t.t === 'warning' && /recortada/.test(t.m) && /CSV/.test(t.m))).toBe(true);
   });
 });
+
+test.describe('Funcion control AAV — UX informe, nombre y comentarios del resumen', () => {
+  test('(i) chip filtra por "No encontradas" y el detalle no se corta', async ({ page }) => {
+    await prepararVista(page);
+    await cargarArchivos(page, { aav: AAV_OK, cda: CDA_OK, web: WEB_OK });
+    await page.click('#btn-ejecutar-control-aav');
+    await expect(page.locator('#aav-resultados-body tr')).toHaveCount(4);
+    await page.locator('#aav-kpis .aav-kpi[data-kpi="noEncontradas"]').click();
+    await expect(page.locator('#aav-resultados-body tr')).toHaveCount(1);
+    await page.locator('#aav-kpis .aav-kpi[data-kpi="noEncontradas"]').click();
+    await expect(page.locator('#aav-resultados-body tr')).toHaveCount(4);
+    const ws = await page.locator('#aav-resultados-body td.aav-detalle').first().evaluate((el) => getComputedStyle(el).whiteSpace);
+    expect(ws).not.toBe('nowrap');
+  });
+
+  test('(j) renombrar y comentar un resumen: solo guarda si cambió; registros viejos siguen funcionando', async ({ page }) => {
+    await prepararVista(page);
+    await cargarArchivos(page, { aav: AAV_OK, cda: CDA_OK, web: WEB_OK });
+    await page.click('#btn-ejecutar-control-aav');
+    await expect(page.locator('#aav-historial-body tr[data-comparativa-id]')).toHaveCount(1);
+
+    // Renombrar: Enter guarda
+    await page.locator('#aav-historial-body .aav-btn-renombrar').click();
+    await page.locator('#aav-historial-body .aav-nombre-input').fill('Control enero');
+    await page.locator('#aav-historial-body .aav-nombre-input').press('Enter');
+    await expect(page.locator('#aav-historial-body .aav-nombre-texto')).toHaveText('Control enero');
+    expect((await leerComparativas(page))[0].nombre).toBe('Control enero');
+
+    // Esc cancela
+    await page.locator('#aav-historial-body .aav-btn-renombrar').click();
+    await page.locator('#aav-historial-body .aav-nombre-input').fill('Otro');
+    await page.locator('#aav-historial-body .aav-nombre-input').press('Escape');
+    await expect(page.locator('#aav-historial-body .aav-nombre-texto')).toHaveText('Control enero');
+    expect((await leerComparativas(page))[0].nombre).toBe('Control enero');
+
+    // Comentario: se guarda solo al apretar el botón
+    await page.locator('#aav-historial-body .aav-comentarios > summary').click();
+    await page.locator('#aav-historial-body .aav-comentario-texto').fill('Pendiente revisar factura 3');
+    expect((await leerComparativas(page))[0].comentario).toBeUndefined();
+    await page.locator('#aav-historial-body .aav-btn-guardar-comentario').click();
+    await expect.poll(async () => (await leerComparativas(page))[0].comentario).toBe('Pendiente revisar factura 3');
+    const doc = (await leerComparativas(page))[0];
+    expect(doc.comentarioPor).toBe('E2E AAV');
+    expect(typeof doc.comentarioActualizadoEn).toBe('string');
+    await expect(page.locator('#aav-historial-body .aav-comentario-info')).toContainText('Última actualización');
+
+    // Viewer: textarea de solo lectura y sin botones de edición
+    await page.evaluate(async () => {
+      window.currentUser = { id: 'v', nombre: 'Viewer', rol: 'viewer', permisos: { 'funcion-control-aav': { ver: true } } };
+      await window.renderHistorialAav();
+    });
+    await expect(page.locator('#aav-historial-body .aav-comentario-texto')).toHaveAttribute('readonly', '');
+    await expect(page.locator('#aav-historial-body .aav-btn-guardar-comentario')).toHaveCount(0);
+    await expect(page.locator('#aav-historial-body .aav-btn-renombrar')).toHaveCount(0);
+  });
+});

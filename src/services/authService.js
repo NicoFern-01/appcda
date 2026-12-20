@@ -51,9 +51,9 @@ function firebaseRuntime() {
   return (typeof window !== 'undefined' && window.__CDA_FIREBASE_RUNTIME__) || {};
 }
 
-/** Persiste la sesion en localStorage bajo la clave `cda_session`. */
+/** Persiste la sesion en sessionStorage (se pierde al cerrar el navegador) bajo la clave `cda_session`. */
 function guardarSesion(usuario) {
-  localStorage.setItem('cda_session', JSON.stringify({
+  sessionStorage.setItem('cda_session', JSON.stringify({
     id: usuario.id,
     username: usuario.username,
     nombre: usuario.nombre,
@@ -255,10 +255,11 @@ export function iniciarSesion(usuario) {
   }
 
   try {
-    const sesion = JSON.parse(localStorage.getItem('cda_session') || 'null');
+    try { localStorage.removeItem('cda_session'); } catch (e) { /* sesion vieja: ignorar */ }
+    const sesion = JSON.parse(sessionStorage.getItem('cda_session') || 'null');
     if (sesion) {
       sesion.permisos = usuario.permisos;
-      localStorage.setItem('cda_session', JSON.stringify(sesion));
+      sessionStorage.setItem('cda_session', JSON.stringify(sesion));
     }
   } catch (e) {
     console.warn('No se pudo actualizar la sesion con los permisos:', e);
@@ -677,7 +678,8 @@ export async function handleLogout() {
     console.warn('[authService] No se pudo cerrar la sesion en Firebase Auth:', e);
   }
 
-  localStorage.removeItem('cda_session');
+  sessionStorage.removeItem('cda_session');
+  try { localStorage.removeItem('cda_session'); } catch (e) { /* ignorar */ }
   globalThis.currentUser = null;
   document.getElementById('app-main').style.display = 'none';
   document.getElementById('login-screen').style.display = 'flex';

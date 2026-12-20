@@ -253,7 +253,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         })();
 
         // Restaurar sesión desde localStorage si existe
-        const sessionStr = localStorage.getItem('cda_session');
+        // Limpia sesiones viejas que quedaron en localStorage (ahora solo sessionStorage).
+        try { localStorage.removeItem('cda_session'); } catch (e) { /* ignorar */ }
+        const sessionStr = sessionStorage.getItem('cda_session');
         if (sessionStr) {
             try {
                 const sessionData = JSON.parse(sessionStr);
@@ -276,7 +278,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             } catch (e) {
                 console.warn('Error al restaurar sesión:', e);
-                localStorage.removeItem('cda_session');
+                sessionStorage.removeItem('cda_session');
             }
         }
     } catch (error) {
@@ -5312,6 +5314,27 @@ function reiniciarInputsAav() {
     });
 }
 
+// Filtro por chip de resumen (clave de KPI -> predicado sobre la fila expandida).
+let aavChip = null;
+const AAV_FILTROS_CHIP = {
+    encontradas: r => r.codEstado === 0,
+    noEncontradas: r => r.codEstado === 1,
+    nombreIgual: r => r.codEstado === 0 && r.codNombre === 0,
+    nombreDiferente: r => r.codNombre === 1,
+    importeCorrecto: r => r.codEstado === 0 && r.codImporte === 0,
+    importeDiferente: r => r.codImporte === 1,
+    fechaIgual: r => r.codEstado === 0 && r.codFecha === 0,
+    fechaDiferente: r => r.codFecha === 1
+};
+
+function alternarChipAav(clave) {
+    aavChip = (clave === 'totalAav' || aavChip === clave) ? null : clave;
+    aavPagina = 1;
+    aplicarFiltrosAav();
+    renderKpisAav();
+    renderTablaAav();
+}
+
 function renderKpisAav() {
     const cont = document.getElementById('aav-kpis');
     if (!cont) return;
@@ -5328,6 +5351,18 @@ function renderKpisAav() {
         const tarjeta = document.createElement('div');
         tarjeta.className = 'aav-kpi';
         tarjeta.dataset.kpi = clave;
+        // Chips clicables: filtran la tabla con los datos ya calculados (sin lecturas ni escrituras).
+        if (clave === 'totalAav' || AAV_FILTROS_CHIP[clave]) {
+            tarjeta.classList.add('aav-kpi--click');
+            tarjeta.setAttribute('role', 'button');
+            tarjeta.tabIndex = 0;
+            tarjeta.setAttribute('aria-pressed', aavChip === clave ? 'true' : 'false');
+            if (aavChip === clave) tarjeta.classList.add('aav-kpi--activo');
+            tarjeta.addEventListener('click', () => alternarChipAav(clave));
+            tarjeta.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); alternarChipAav(clave); }
+            });
+        }
         const valor = document.createElement('strong');
         valor.id = 'aav-kpi-' + clave;
         valor.textContent = String(aavKpis[clave] ?? 0);
@@ -5342,7 +5377,9 @@ function aplicarFiltrosAav() {
     const svc = aavModulo();
     const q = String(document.getElementById('buscar-control-aav')?.value || '').trim().toLowerCase();
     const estado = document.getElementById('filtro-estado-control-aav')?.value || 'todos';
+    const predChip = aavChip ? AAV_FILTROS_CHIP[aavChip] : null;
     aavFiltrados = aavResultados.filter(r => {
+        if (predChip && !predChip(r)) return false;
         if (estado === 'encontradas' && r.codEstado !== 0) return false;
         if (estado === 'no-encontradas' && r.codEstado !== 1) return false;
         if (estado === 'diferencias' && !(r.codEstado === 0 && (r.codNombre === 1 || r.codImporte === 1 || r.codFecha === 1))) return false;
@@ -5378,8 +5415,17 @@ function renderTablaAav() {
         const celdas = [r.factura, r.estado, r.nombre, r.importe, r.fecha];
         celdas.forEach((texto, i) => {
             const td = document.createElement('td');
-            td.textContent = texto;
-            if (i >= 1) td.className = svc.claseCelda(texto);
+            if (i === 0) {
+                td.className = 'aav-factura';
+                td.textContent = texto;
+            } else {
+                // La clase de color queda en la celda (compatibilidad); el CSS la pinta como píldora.
+                td.className = svc.claseCelda(texto);
+                const pildora = document.createElement('span');
+                pildora.className = 'aav-pildora';
+                pildora.textContent = texto;
+                td.appendChild(pildora);
+            }
             tr.appendChild(td);
         });
         const tdDetalle = document.createElement('td');
@@ -5434,6 +5480,7 @@ function mostrarResultadosAav(resultados, kpis) {
     aavResultados = resultados;
     aavKpis = kpis;
     aavPagina = 1;
+    aavChip = null;
     const buscar = document.getElementById('buscar-control-aav');
     const filtro = document.getElementById('filtro-estado-control-aav');
     if (buscar) buscar.value = '';
@@ -5449,6 +5496,7 @@ function limpiarControlAav() {
     aavFiltrados = [];
     aavKpis = null;
     aavPagina = 1;
+    aavChip = null;
     reiniciarInputsAav();
     mensajeAav('');
     renderKpisAav();
@@ -5615,6 +5663,7 @@ async function renderHistorialAav() {
         return;
     }
     const puedeEliminar = verificarPermiso(currentUser, 'funcion-control-aav', 'eliminar');
+    const puedeEditar = verificarPermiso(currentUser, 'funcion-control-aav', 'crear');
     docs.forEach(doc => {
         const k = doc.kpis || {};
         const tr = document.createElement('tr');
@@ -5623,11 +5672,39 @@ async function renderHistorialAav() {
         const resumen = `${k.totalAav ?? 0} AAV · ${k.encontradas ?? 0} encontradas · ${k.noEncontradas ?? 0} no encontradas · `
             + `dif. nombre ${k.nombreDiferente ?? 0} / importe ${k.importeDiferente ?? 0} / fecha ${k.fechaDiferente ?? 0}`
             + (doc.recortadoNube ? ' (guardada recortada)' : '');
-        [fecha, doc.usuario || '-', doc.modoInteligente ? 'Inteligente' : 'Exacto', resumen].forEach((texto, idx) => {
+        // Columna 1: nombre editable (lápiz) + fecha de ejecución.
+        const tdNombre = document.createElement('td');
+        tdNombre.className = 'aav-hist-nombre-td';
+        const nombreDefecto = 'Comparativa ' + fecha;
+        const linea = document.createElement('div');
+        linea.className = 'aav-nombre-linea';
+        const spanNombre = document.createElement('strong');
+        spanNombre.className = 'aav-nombre-texto';
+        spanNombre.textContent = doc.nombre || nombreDefecto;
+        linea.appendChild(spanNombre);
+        if (puedeEditar) {
+            const lapiz = document.createElement('button');
+            lapiz.type = 'button';
+            lapiz.className = 'aav-btn-renombrar';
+            lapiz.title = 'Renombrar';
+            lapiz.setAttribute('aria-label', 'Renombrar comparativa');
+            const icono = document.createElement('i');
+            icono.className = 'fa-solid fa-pencil';
+            icono.setAttribute('aria-hidden', 'true');
+            lapiz.appendChild(icono);
+            lapiz.addEventListener('click', () => iniciarRenombrarAav(doc.id, linea, spanNombre, lapiz, nombreDefecto));
+            linea.appendChild(lapiz);
+        }
+        const subFecha = document.createElement('div');
+        subFecha.className = 'aav-nombre-fecha';
+        subFecha.textContent = fecha;
+        tdNombre.append(linea, subFecha);
+        tr.appendChild(tdNombre);
+        [doc.usuario || '-', doc.modoInteligente ? 'Inteligente' : 'Exacto', resumen].forEach((texto, idx) => {
             const td = document.createElement('td');
             td.textContent = texto;
             // El resumen es largo: que haga salto de línea en vez de pisar la columna de acciones.
-            if (idx === 3) td.style.cssText = 'white-space:normal;min-width:200px;';
+            if (idx === 2) td.style.cssText = 'white-space:normal;min-width:200px;';
             tr.appendChild(td);
         });
         const tdAcc = document.createElement('td');
@@ -5649,7 +5726,175 @@ async function renderHistorialAav() {
         }
         tr.appendChild(tdAcc);
         tbody.appendChild(tr);
+        tbody.appendChild(crearFilaComentarioAav(doc, puedeEditar));
     });
+}
+
+/** Renombrar inline: Enter guarda, Esc cancela. Máx. 120 caracteres, no vacío. */
+function iniciarRenombrarAav(id, linea, spanNombre, lapiz, nombreDefecto) {
+    if (linea.querySelector('.aav-nombre-input')) return;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'form-control aav-nombre-input';
+    input.maxLength = 120;
+    input.value = spanNombre.textContent;
+    input.setAttribute('aria-label', 'Nombre de la comparativa');
+    spanNombre.style.display = 'none';
+    lapiz.style.display = 'none';
+    linea.insertBefore(input, spanNombre);
+    let terminado = false;
+    const cerrar = () => {
+        terminado = true;
+        input.remove();
+        spanNombre.style.display = '';
+        lapiz.style.display = '';
+    };
+    input.addEventListener('keydown', async (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); if (!terminado) cerrar(); return; }
+        if (ev.key !== 'Enter') return;
+        ev.preventDefault();
+        if (terminado) return;
+        const nuevo = input.value.trim();
+        if (!nuevo) { mostrarToast('El nombre no puede estar vacío.', 'warning'); return; }
+        terminado = true;
+        input.disabled = true;
+        const final = await guardarNombreAav(id, nuevo, nombreDefecto);
+        input.remove();
+        spanNombre.style.display = '';
+        lapiz.style.display = '';
+        if (final !== null) spanNombre.textContent = final;
+    });
+    input.addEventListener('blur', () => { if (!terminado) cerrar(); });
+    input.focus();
+    input.select();
+}
+
+/**
+ * Guarda el nombre (1 escritura, solo si cambió). Devuelve el nombre vigente o null si falló.
+ */
+async function guardarNombreAav(id, nuevo, nombreDefecto) {
+    if (!verificarPermiso(currentUser, 'funcion-control-aav', 'crear')) {
+        mostrarToast('No tenés permiso para renombrar comparativas.', 'error');
+        return null;
+    }
+    const nombre = String(nuevo || '').trim().slice(0, 120);
+    if (!nombre) return null;
+    const doc = await obtenerPorId('comparativasAav', id);
+    if (!doc) { mostrarToast('No se encontró la comparativa.', 'error'); return null; }
+    const actual = doc.nombre || nombreDefecto || '';
+    if (nombre === actual) return actual; // sin cambios: no se escribe
+    doc.nombre = nombre;
+    let ok = false;
+    try {
+        const resp = await conCorteDeSeguridad(guardar('comparativasAav', doc), 1500, '__corte__');
+        ok = !!resp && resp !== '__corte__';
+        if (!ok) ok = ((await obtenerPorId('comparativasAav', id)) || {}).nombre === nombre;
+    } catch (err) {
+        console.warn('[control-aav] no se pudo renombrar:', err?.message || err);
+    }
+    if (!ok) { mostrarToast('No se pudo guardar el nombre.', 'error'); return null; }
+    mostrarToast('Nombre actualizado.');
+    return nombre;
+}
+
+/** Fila extra del historial con el desplegable "Comentarios y seguimiento". */
+function crearFilaComentarioAav(doc, puedeEditar) {
+    const tr = document.createElement('tr');
+    tr.className = 'aav-comentario-row';
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    const det = document.createElement('details');
+    det.className = 'aav-comentarios';
+    det.dataset.comparativaId = String(doc.id);
+    const sum = document.createElement('summary');
+    const etiqueta = document.createElement('span');
+    etiqueta.textContent = 'Comentarios y seguimiento';
+    const punto = document.createElement('span');
+    punto.className = 'aav-comentario-punto';
+    punto.title = 'Tiene comentario';
+    punto.setAttribute('aria-label', 'Tiene comentario');
+    punto.style.display = doc.comentario ? '' : 'none';
+    sum.append(etiqueta, punto);
+
+    const cuerpo = document.createElement('div');
+    cuerpo.className = 'aav-comentarios-cuerpo';
+    const ta = document.createElement('textarea');
+    ta.className = 'form-control aav-comentario-texto';
+    ta.maxLength = 4000;
+    ta.rows = 4;
+    ta.value = typeof doc.comentario === 'string' ? doc.comentario : '';
+    ta.readOnly = !puedeEditar;
+    ta.placeholder = puedeEditar ? 'Anotá lo que se encontró y el seguimiento...' : 'Sin comentarios.';
+    ta.setAttribute('aria-label', 'Comentario de la comparativa');
+    const pie = document.createElement('div');
+    pie.className = 'aav-comentario-pie';
+    const contador = document.createElement('span');
+    contador.className = 'aav-comentario-contador';
+    const actualizarContador = () => { contador.textContent = `${ta.value.length}/4000`; };
+    actualizarContador();
+    ta.addEventListener('input', actualizarContador); // solo contador: nunca guarda por tecla
+    const info = document.createElement('span');
+    info.className = 'aav-comentario-info';
+    const pintarInfo = (en, por) => {
+        info.textContent = en
+            ? 'Última actualización: ' + new Date(en).toLocaleString('es-AR') + (por ? ' - ' + por : '')
+            : '';
+    };
+    pintarInfo(doc.comentarioActualizadoEn, doc.comentarioPor);
+    pie.append(contador, info);
+    cuerpo.append(ta, pie);
+    if (puedeEditar) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-secondary aav-btn-guardar-comentario';
+        btn.textContent = 'Guardar comentario';
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            try {
+                const r = await guardarComentarioAav(doc.id, ta.value);
+                if (r) {
+                    punto.style.display = r.comentario ? '' : 'none';
+                    pintarInfo(r.comentarioActualizadoEn, r.comentarioPor);
+                }
+            } finally {
+                btn.disabled = false;
+            }
+        });
+        cuerpo.appendChild(btn);
+    }
+    det.append(sum, cuerpo);
+    td.appendChild(det);
+    tr.appendChild(td);
+    return tr;
+}
+
+/** Guarda el comentario (1 escritura por clic, solo si el texto cambió). Devuelve el doc o null. */
+async function guardarComentarioAav(id, texto) {
+    if (!verificarPermiso(currentUser, 'funcion-control-aav', 'crear')) {
+        mostrarToast('No tenés permiso para comentar comparativas.', 'error');
+        return null;
+    }
+    const nuevo = String(texto || '').trim().slice(0, 4000);
+    const doc = await obtenerPorId('comparativasAav', id);
+    if (!doc) { mostrarToast('No se encontró la comparativa.', 'error'); return null; }
+    if (nuevo === (typeof doc.comentario === 'string' ? doc.comentario : '')) {
+        mostrarToast('El comentario no tiene cambios.', 'info');
+        return doc;
+    }
+    doc.comentario = nuevo;
+    doc.comentarioActualizadoEn = new Date().toISOString();
+    doc.comentarioPor = currentUser ? (currentUser.nombre || currentUser.username || '') : '';
+    let ok = false;
+    try {
+        const resp = await conCorteDeSeguridad(guardar('comparativasAav', doc), 1500, '__corte__');
+        ok = !!resp && resp !== '__corte__';
+        if (!ok) ok = ((await obtenerPorId('comparativasAav', id)) || {}).comentario === nuevo;
+    } catch (err) {
+        console.warn('[control-aav] no se pudo guardar el comentario:', err?.message || err);
+    }
+    if (!ok) { mostrarToast('No se pudo guardar el comentario.', 'error'); return null; }
+    mostrarToast('Comentario guardado.');
+    return doc;
 }
 
 /** Reabre una comparativa guardada expandiendo el documento compacto. */
@@ -5701,6 +5946,8 @@ window.exportarControlAavXls = exportarControlAavXls;
 window.verResultadoAav = verResultadoAav;
 window.eliminarComparativaAav = eliminarComparativaAav;
 window.renderHistorialAav = renderHistorialAav;
+window.guardarNombreAav = guardarNombreAav;
+window.guardarComentarioAav = guardarComentarioAav;
 // ==================== FIN FUNCION CONTROL AAV ====================
 
 // NOTA: la importación masiva documentada más abajo (parser nativo + lotes).

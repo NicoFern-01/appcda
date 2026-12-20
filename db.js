@@ -172,6 +172,7 @@ let storageFirebase = null;
 let persistentLocalCache, persistentMultipleTabManager;
 
 // Variables de módulo de Firebase Auth
+let setPersistenceAuth, browserSessionPersistence, inMemoryPersistence;
 let getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, createUserWithEmailAndPassword;
 let updatePasswordAuth, reauthenticateWithCredentialAuth, EmailAuthProviderAuth;
 let getDocsFromServer = null;
@@ -197,6 +198,14 @@ async function crearUsuarioEnAppSecundaria(email, password) {
     if (!authSecundario) {
         const app = initializeApp(firebaseConfigActiva, APP_SECUNDARIA_NOMBRE);
         authSecundario = getAuth(app);
+        // Solo sirve para crear usuarios: no debe persistir nada en el equipo.
+        try {
+            if (setPersistenceAuth && inMemoryPersistence) {
+                await setPersistenceAuth(authSecundario, inMemoryPersistence);
+            }
+        } catch (e) {
+            console.warn('No se pudo fijar la persistencia del Auth secundario:', e && e.code);
+        }
     }
     return createUserWithEmailAndPassword(authSecundario, email, password);
 }
@@ -358,6 +367,15 @@ async function inicializarFirebase() {
         firebaseConfigActiva = config;
         storageFirebase = getStorage(app);
         authFirebase = getAuth(app);
+        // Seguridad: la sesion de Firebase Auth no debe sobrevivir al cierre del navegador.
+        try {
+            setPersistenceAuth = authMod.setPersistence;
+            browserSessionPersistence = authMod.browserSessionPersistence;
+            inMemoryPersistence = authMod.inMemoryPersistence;
+            await setPersistenceAuth(authFirebase, browserSessionPersistence);
+        } catch (e) {
+            console.warn('No se pudo fijar la persistencia de sesion de Firebase Auth:', e && e.code);
+        }
         if (initializeFirestore) {
             const firestoreOptions = {
                 experimentalAutoDetectLongPolling: true // Crucial para saltarse bloqueos de red en hosting públicos como GitHub Pages.
