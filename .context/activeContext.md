@@ -2,6 +2,11 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 20/12/2026 (q): menú hamburguesa móvil + fix de rotación — suite 205 ok / 2 omitidas
+- Menú hamburguesa (≤768px): `#btn-menu-movil` (3 rayas con CSS), drawer `#menu-movil-panel` fijo con overlay, `src/services/menuMovil.js` (abrir/cerrar, Escape, foco, scroll lock, cierre al elegir hoja y al pasar a escritorio), tabla "Gasto acumulado mes a mes" con scroll horizontal, leyenda de las dona en 'bottom' en móvil (app.js). Tests: tests/menu-movil.spec.js. Deploy 19ff1bf.
+- Bug de rotación: en horizontal un iPhone Pro mide 874px (>768 → layout escritorio, panel `display:contents`); al volver a vertical la transición se pisaba y el panel quedaba visible sin estar abierto. Fix: clase `menu-movil-sin-anim` 150 ms en cada cambio de matchMedia (menuMovil.js + styles.css). Test: tests/menu-movil-rotacion.spec.js.
+- Pendiente opcional: en horizontal sigue el layout de escritorio (sidebar de 220px con scroll interno); se puede hacer que los móviles en horizontal usen la hamburguesa (toca varias reglas del CSS).
+
 ## Sesión 20/12/2026 (p): FIX móvil — #app-main quedaba en fila (menú y contenido lado a lado) — suite 196 ok
 - Causa: `iniciarSesion` pone `#app-main` en `display:flex` (fila) y es el contenedor real de aside+main; el media query ≤768px solo ponía `body` en columna. Fix: `#app-main { flex-direction: column; }` en el bloque ≤768px de styles.css. Verificado con emulación iPhone (Chromium, isMobile) con datos sembrados y gráficos: aside 402px arriba, main 402px debajo, sin desborde.
 - Lección: mis mediciones anteriores de responsive usaban `#app-main` en `display:block` (no coincidía con el real) y no emulaban móvil → falso "sin desborde". Usar siempre `display:flex` + `devices['iPhone …']`. Plantilla del spec: scratchpad `movil-data.spec.js.bak` (siembra con `window.guardar`).

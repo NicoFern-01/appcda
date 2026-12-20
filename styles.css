@@ -1880,6 +1880,10 @@ tr:hover td {
         visibility: visible;
         transition: transform 0.25s ease, visibility 0s;
     }
+    body.menu-movil-sin-anim .menu-movil-overlay,
+    body.menu-movil-sin-anim .menu-movil-panel {
+        transition: none !important;
+    }
     @media (prefers-reduced-motion: reduce) {
         .menu-movil-overlay,
         .menu-movil-panel,

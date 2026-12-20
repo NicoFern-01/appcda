@@ -101,7 +101,15 @@ export function initMenuMovil() {
 
   // Al pasar a escritorio el drawer no tiene sentido: se cierra.
   const mq = window.matchMedia(MQ_ESCRITORIO);
-  const alCambiarViewport = (ev) => { if (ev.matches) cerrar({ devolverFoco: false }); };
+  // Al girar el celular el panel pasa de "display:contents" (escritorio) a "fixed" (móvil):
+  // la transición se pisaba y el panel quedaba visible a medio camino sin estar abierto.
+  // Se anulan las transiciones un instante en cada cambio de layout para que el panel
+  // caiga directo en su estado final (cerrado u abierto).
+  const alCambiarViewport = (ev) => {
+    document.body.classList.add('menu-movil-sin-anim');
+    if (ev.matches) cerrar({ devolverFoco: false });
+    window.setTimeout(() => document.body.classList.remove('menu-movil-sin-anim'), 150);
+  };
   if (typeof mq.addEventListener === 'function') mq.addEventListener('change', alCambiarViewport);
   else if (typeof mq.addListener === 'function') mq.addListener(alCambiarViewport);
 }
