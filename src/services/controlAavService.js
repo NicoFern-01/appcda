@@ -695,7 +695,123 @@ export function generarXLS(resultados) {
     + `<table border="1"><thead><tr>${th}</tr></thead><tbody>${cuerpo}</tbody></table></body></html>`;
 }
 
+// ------------------------------------------------------------
+// IMPORTACION DE UN INFORME EXPORTADO (CSV / XLS)
+// ------------------------------------------------------------
+// El export (CABECERA_EXPORT) NO conserva piloto, importe AAV ni fecha AAV, ni los
+// totales de CDA/WEB: esos campos quedan vacios/0 al importar. Los KPIs se recalculan
+// desde las filas (calcularKpisDesdeResultados), que son la unica fuente disponible.
+
+export const MAX_FILAS_IMPORTACION = 20000;
+
+function indiceTexto(lista, valor) {
+  const t = normalizarEncabezado(valor);
+  return lista.findIndex((x) => normalizarEncabezado(x) === t);
+}
+
+/** KPIs equivalentes a los de compararFuentes, a partir de las filas ya expandidas. */
+export function calcularKpisDesdeResultados(resultados) {
+  const kpis = {
+    totalAav: 0, encontradas: 0, noEncontradas: 0,
+    nombreIgual: 0, nombreDiferente: 0,
+    importeCorrecto: 0, importeDiferente: 0,
+    fechaIgual: 0, fechaDiferente: 0,
+    totalCda: 0, totalWeb: 0
+  };
+  for (const r of resultados || []) {
+    kpis.totalAav++;
+    if (r.codEstado === 1) { kpis.noEncontradas++; continue; }
+    kpis.encontradas++;
+    if (r.codNombre === 0) kpis.nombreIgual++; else kpis.nombreDiferente++;
+    if (r.codImporte === 0) kpis.importeCorrecto++; else kpis.importeDiferente++;
+    if (r.codFecha === 0) kpis.fechaIgual++; else kpis.fechaDiferente++;
+  }
+  return kpis;
+}
+
+/**
+ * Matrices leidas de un CSV/XLS exportado por generarCSV/generarXLS -> resultados
+ * (mismo formato que compararFuentes). Lanza Error claro si no corresponde al formato.
+ */
+export function parsearInformeExportado(entrada) {
+  const matrices = aMatrices(entrada);
+  const filas = filasPorEncabezado(matrices, CABECERA_EXPORT, [], 'del informe');
+  if (filas.length === 0) throw new Error('El informe no contiene filas de datos.');
+  if (filas.length > MAX_FILAS_IMPORTACION) {
+    throw new Error(`El informe tiene ${filas.length} filas; el máximo es ${MAX_FILAS_IMPORTACION}.`);
+  }
+  const quitarApostrofe = (v) => textoCelda(v).replace(/^'(?=[=+\-@])/, '');
+  const vistas = new Set();
+  return filas.map((f, i) => {
+    const n = i + 1;
+    const factura = normalizarNroFactura(quitarApostrofe(col(f, 'FACTURA')));
+    if (!factura) throw new Error(`Fila ${n}: falta el número de factura.`);
+    if (vistas.has(factura)) throw new Error(`Fila ${n}: la factura ${factura} está repetida.`);
+    vistas.add(factura);
+    const codEstado = indiceTexto(TEXTO_ESTADO, quitarApostrofe(col(f, 'ESTADO DE FACTURA')));
+    const codNombre = indiceTexto(TEXTO_NOMBRE, quitarApostrofe(col(f, 'COMPARACION NOMBRE')));
+    const codImporte = indiceTexto(TEXTO_IMPORTE, quitarApostrofe(col(f, 'COMPARACION IMPORTE')));
+    const codFecha = indiceTexto(TEXTO_FECHA, quitarApostrofe(col(f, 'COMPARACION FECHA DE PAGO')));
+    if (codEstado < 0 || codNombre < 0 || codImporte < 0 || codFecha < 0) {
+      throw new Error(`Fila ${n}: los valores de estado/comparación no corresponden a un informe exportado por la app.`);
+    }
+    if (codEstado === 1 && (codNombre !== 2 || codImporte !== 2 || codFecha !== 2)) {
+      throw new Error(`Fila ${n}: una factura no encontrada no puede tener comparaciones.`);
+    }
+    if (codEstado === 0 && (codNombre === 2 || codImporte === 2 || codFecha === 2)) {
+      throw new Error(`Fila ${n}: una factura encontrada debe tener las 3 comparaciones.`);
+    }
+    // DETALLE / ORIGEN = "ORIGEN - detalle" | "ORIGEN" | "detalle" (ver detalleOrigen).
+    let origenDetalle = limpiarTexto(quitarApostrofe(col(f, 'DETALLE / ORIGEN')));
+    let codOrigen = 0;
+    if (codEstado === 0) {
+      for (let o = 3; o >= 1; o--) {
+        const etq = TEXTO_ORIGEN[o];
+        if (origenDetalle === etq) { codOrigen = o; origenDetalle = ''; break; }
+        if (origenDetalle.startsWith(etq + ' - ')) { codOrigen = o; origenDetalle = origenDetalle.slice(etq.length + 3); break; }
+      }
+    }
+    return {
+      factura, piloto: '', importeAav: null, fechaAav: '',
+      codEstado, codNombre, codImporte, codFecha, codOrigen,
+      estado: TEXTO_ESTADO[codEstado], nombre: TEXTO_NOMBRE[codNombre],
+      importe: TEXTO_IMPORTE[codImporte], fecha: TEXTO_FECHA[codFecha],
+      origen: TEXTO_ORIGEN[codOrigen], detalle: origenDetalle
+    };
+  });
+}
+
+/**
+ * Firma para detectar duplicados: totales + cantidad + primera/ultima factura.
+ * (El nombre y la fecha del informe cambian entre el original y el importado, por eso
+ * la comparacion se hace sobre el contenido.)
+ */
+export function firmaDeComparativa(kpis, filas) {
+  const k = kpis || {};
+  const lista = Array.isArray(filas) ? filas : [];
+  const fac = (f) => (f === undefined ? '' : String(Array.isArray(f) ? f[0] : f).split(SEP)[0]);
+  return [k.totalAav, k.encontradas, k.noEncontradas, k.nombreDiferente, k.importeDiferente, k.fechaDiferente,
+    lista.length, fac(lista[0]), fac(lista[lista.length - 1])].join('|');
+}
+
+/**
+ * Documento a guardar para un informe importado: mismo esquema que una comparativa
+ * normal (id nuevo, formato compacto, mismo recorte por tamano) + importado/fechaImportacion.
+ */
+export function construirDocumentoImportado(resultados, { usuario = '', nombre = '', fechaEjecucion = '' } = {}) {
+  const kpis = calcularKpisDesdeResultados(resultados);
+  const doc = construirDocumentoComparativa(resultados, kpis, { usuario, modoInteligente: true });
+  doc.importado = true;
+  doc.fechaImportacion = doc.fechaEjecucion;
+  if (fechaEjecucion) doc.fechaEjecucion = String(fechaEjecucion);
+  if (nombre) doc.nombre = String(nombre).slice(0, 120);
+  doc.firma = firmaDeComparativa(kpis, resultados.map(resultadoAFila));
+  return doc;
+}
+
 export default {
+  parsearInformeExportado, calcularKpisDesdeResultados, firmaDeComparativa, construirDocumentoImportado,
+  MAX_FILAS_IMPORTACION,
   normalizarEncabezado, normalizarNroFactura, normalizarFechaISO, normalizarImporte, normalizarNombreTokens,
   decodificarTexto, parsearCSV, parsearTablasHTML, leerArchivoComoMatrices,
   parsearAav, parsearCda, parsearWeb, compararFuentes, ejecutarComparacion,

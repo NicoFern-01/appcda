@@ -1807,6 +1807,12 @@ tr:hover td {
         padding: 0.4rem 0.6rem;
         font-size: 0.8rem;
         white-space: nowrap;
+        min-height: 40px; /* objetivo táctil */
+        align-items: center;
+    }
+    #btn-cambiar-password {
+        min-width: 40px;
+        min-height: 40px;
     }
     .menu-item i {
         font-size: 1rem;

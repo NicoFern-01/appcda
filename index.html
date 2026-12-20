@@ -1632,6 +1632,8 @@
                 <div class="table-card">
                     <div class="table-header-tools">
                         <h3>Historial de comparativas</h3>
+                        <button type="button" class="btn btn-secondary" id="btn-importar-informe-aav" onclick="document.getElementById('aav-file-importar').click()"><i class="fa-solid fa-file-import"></i> Importar informe</button>
+                        <input type="file" id="aav-file-importar" accept=".csv,.xls,.xlsx" style="display:none;" onchange="importarInformeAav(this)">
                     </div>
                     <div class="table-responsive">
                         <table>

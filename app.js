@@ -5929,8 +5929,99 @@ async function eliminarComparativaAav(id) {
     await renderHistorialAav();
 }
 
+const AAV_IMPORTAR_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Reincorpora al historial un informe exportado antes por la app (CSV o XLS).
+ * El export no guarda piloto/importes/fechas AAV ni totales CDA/WEB: los KPIs se
+ * recalculan desde las filas (ver controlAavService.parsearInformeExportado).
+ * CUOTA: 1 escritura (~1 KB por cada ~8 filas, tope 850 KB), 0 lecturas de nube.
+ */
+async function importarInformeAav(origen) {
+    const input = origen && origen.tagName === 'INPUT' ? origen : null;
+    const archivo = input ? input.files && input.files[0] : origen;
+    if (input) input.value = '';
+    if (!archivo) return;
+    if (!verificarPermiso(currentUser, 'funcion-control-aav', 'crear')) {
+        mostrarToast('No tenés permiso para importar informes.', 'error');
+        return;
+    }
+    if (aavProcesando) return;
+    const svc = aavModulo();
+    if (!svc) { mostrarToast('El módulo de control AAV no está disponible.', 'error'); return; }
+    const falla = (msg) => { mensajeAav(msg, 'error'); mostrarToast(msg, 'error'); };
+
+    const nombreArchivo = String(archivo.name || '');
+    if (!/\.(xls|xlsx|csv)$/i.test(nombreArchivo)) {
+        falla('Importar informe: el archivo debe ser .xls, .xlsx o .csv.');
+        return;
+    }
+    if (archivo.size > AAV_IMPORTAR_MAX_BYTES) {
+        falla('Importar informe: el archivo supera el máximo de 5 MB.');
+        return;
+    }
+    aavProcesando = true;
+    try {
+        let resultados;
+        try {
+            const matrices = await svc.leerArchivoComoMatrices(archivo, { leerXlsx: leerXlsxParaAav });
+            resultados = svc.parsearInformeExportado(matrices);
+        } catch (err) {
+            falla('Importar informe: ' + (err && err.message ? err.message : err)
+                + ' El archivo debe ser un informe exportado por esta función. No se guardó nada.');
+            return;
+        }
+        // Nombre y fecha: del archivo (control-aav-AAAAMMDD-HHMM.ext) o su fecha de modificación.
+        const nombre = nombreArchivo.replace(/\.[^.]+$/, '').slice(0, 120);
+        let fechaEj = '';
+        const m = nombre.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/);
+        if (m) {
+            const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+            if (!Number.isNaN(d.getTime())) fechaEj = d.toISOString();
+        }
+        if (!fechaEj && archivo.lastModified) fechaEj = new Date(archivo.lastModified).toISOString();
+        const doc = svc.construirDocumentoImportado(resultados, {
+            usuario: currentUser ? (currentUser.nombre || currentUser.username || '') : '',
+            nombre,
+            fechaEjecucion: fechaEj
+        });
+
+        const existentes = [...(await getTodos('comparativasAav', { soloLocal: true }))];
+        const duplicada = existentes.some(e => (e.firma || svc.firmaDeComparativa(e.kpis, e.filas)) === doc.firma);
+        if (!duplicada && existentes.length >= svc.TOPE_HISTORIAL) {
+            falla(`El historial está lleno (máximo ${svc.TOPE_HISTORIAL}). Eliminá una comparativa antes de importar.`);
+            return;
+        }
+        const ok = await mostrarConfirmacion(
+            duplicada ? 'Informe ya existente' : 'Importar informe',
+            duplicada
+                ? 'Ya existe en el historial un informe con los mismos totales y facturas. ¿Importarlo igualmente como una copia?'
+                : `Se agregará al historial "${nombre}" con ${resultados.length} facturas. ¿Continuar?`,
+            'warning'
+        );
+        if (!ok) { mostrarToast('Importación cancelada. No se guardó nada.', 'warning'); return; }
+
+        const resp = await conCorteDeSeguridad(guardar('comparativasAav', doc), 1500, '__corte__');
+        let guardado = !!resp && resp !== '__corte__';
+        if (!guardado) guardado = !!(await obtenerPorId('comparativasAav', doc.id));
+        if (!guardado) { mostrarToast('No se pudo guardar el informe importado.', 'error'); return; }
+        mostrarToast(doc.recortadoNube
+            ? 'Informe importado (guardado recortado por tamaño).'
+            : 'Informe importado al historial.');
+        mensajeAav('');
+        await renderHistorialAav();
+    } catch (err) {
+        console.error('[control-aav] error al importar el informe:', err);
+        mostrarToast('No se pudo importar el informe.', 'error');
+    } finally {
+        aavProcesando = false;
+    }
+}
+
 /** Entrada de la vista (viewManager.cargarDatosVista). */
 async function inicializarControlAav() {
+    const btnImp = document.getElementById('btn-importar-informe-aav');
+    if (btnImp) btnImp.style.display = verificarPermiso(currentUser, 'funcion-control-aav', 'crear') ? '' : 'none';
     await renderHistorialAav();
     renderKpisAav();
     renderTablaAav();
@@ -5946,6 +6037,7 @@ window.exportarControlAavXls = exportarControlAavXls;
 window.verResultadoAav = verResultadoAav;
 window.eliminarComparativaAav = eliminarComparativaAav;
 window.renderHistorialAav = renderHistorialAav;
+window.importarInformeAav = importarInformeAav;
 window.guardarNombreAav = guardarNombreAav;
 window.guardarComentarioAav = guardarComentarioAav;
 // ==================== FIN FUNCION CONTROL AAV ====================

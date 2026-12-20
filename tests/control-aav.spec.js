@@ -617,3 +617,86 @@ test.describe('Funcion control AAV — UX informe, nombre y comentarios del resu
     await expect(page.locator('#aav-historial-body .aav-btn-renombrar')).toHaveCount(0);
   });
 });
+
+test.describe('Funcion control AAV — importar informe exportado', () => {
+  /** Ejecuta el control y devuelve el export (CSV o XLS) del resultado y sus KPIs. */
+  const ejecutarYExportar = async (page, formato) => {
+    await cargarArchivos(page, { aav: AAV_OK, cda: CDA_OK, web: WEB_OK });
+    await page.click('#btn-ejecutar-control-aav');
+    await expect(page.locator('#aav-resultados-body tr')).toHaveCount(4);
+    await expect(page.locator('#aav-historial-body tr[data-comparativa-id]')).toHaveCount(1);
+    return page.evaluate(async (f) => {
+      const s = window.__CDA_MODULES__.controlAav;
+      const db = await window.openDB();
+      const doc = await new Promise((res) => {
+        const r = db.transaction(['comparativasAav'], 'readonly').objectStore('comparativasAav').getAll();
+        r.onsuccess = () => res(r.result[0]);
+      });
+      const resultados = doc.filas.map(s.expandirFila);
+      return { texto: f === 'csv' ? s.generarCSV(resultados) : s.generarXLS(resultados), kpis: doc.kpis };
+    }, formato);
+  };
+
+  for (const formato of ['xls', 'csv']) {
+    test(`(k-${formato}) export -> borrar -> importar restaura el informe con el mismo esquema`, async ({ page }) => {
+      await prepararVista(page);
+      const { texto, kpis } = await ejecutarYExportar(page, formato);
+      await page.locator('#aav-historial-body .aav-btn-eliminar').click();
+      await expect.poll(async () => (await leerComparativas(page)).length).toBe(0);
+
+      await page.setInputFiles('#aav-file-importar', archivo(`control-aav-20260115-0930.${formato}`, texto, formato === 'csv' ? 'text/csv' : 'application/vnd.ms-excel'));
+      await expect.poll(async () => (await leerComparativas(page)).length).toBe(1);
+      const doc = (await leerComparativas(page))[0];
+      expect(doc.importado).toBe(true);
+      expect(typeof doc.fechaImportacion).toBe('string');
+      expect(doc.nombre).toBe('control-aav-20260115-0930');
+      expect(doc.filas).toHaveLength(4);
+      expect(doc.filas.every((f) => typeof f === 'string')).toBe(true);
+      for (const k of ['totalAav', 'encontradas', 'noEncontradas', 'nombreIgual', 'nombreDiferente', 'importeCorrecto', 'importeDiferente', 'fechaIgual', 'fechaDiferente']) {
+        expect(doc.kpis[k]).toBe(kpis[k]);
+      }
+      await expect(page.locator('#aav-historial-body tr[data-comparativa-id]')).toHaveCount(1);
+      await page.locator('#aav-historial-body .aav-btn-ver').click();
+      await expect(page.locator('#aav-resultados-body tr')).toHaveCount(4);
+    });
+  }
+
+  test('(l) archivo inválido (extensión, columnas, contenido) no guarda nada', async ({ page }) => {
+    await prepararVista(page);
+    await page.setInputFiles('#aav-file-importar', { name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('hola') });
+    await page.setInputFiles('#aav-file-importar', archivo('otro.csv', 'A;B;C\r\n1;2;3\r\n'));
+    await page.setInputFiles('#aav-file-importar', archivo('mal.csv',
+      'FACTURA;ESTADO DE FACTURA;COMPARACION NOMBRE;COMPARACION IMPORTE;COMPARACION FECHA DE PAGO;DETALLE / ORIGEN\r\n12;INVENTADO;NOMBRE IGUAL;IMPORTE CORRECTO;FECHA IGUAL;\r\n'));
+    await expect.poll(() => page.evaluate(() => window.__toasts.filter((t) => t.t === 'error').length)).toBe(3);
+    expect(await leerComparativas(page)).toHaveLength(0);
+    expect(await page.evaluate(() => window.__confirmaciones.length)).toBe(0);
+  });
+
+  test('(m) importar un informe duplicado pide confirmación y respeta la cancelación', async ({ page }) => {
+    await prepararVista(page);
+    const { texto } = await ejecutarYExportar(page, 'csv');
+    await page.evaluate(() => { window.__respuestaConfirmacion = false; });
+    await page.setInputFiles('#aav-file-importar', archivo('copia.csv', texto));
+    await expect.poll(() => page.evaluate(() => window.__confirmaciones.length)).toBe(1);
+    expect(await page.evaluate(() => window.__confirmaciones[0].titulo)).toBe('Informe ya existente');
+    expect(await leerComparativas(page)).toHaveLength(1);
+    await page.evaluate(() => { window.__respuestaConfirmacion = true; });
+    await page.setInputFiles('#aav-file-importar', archivo('copia.csv', texto));
+    await expect.poll(async () => (await leerComparativas(page)).length).toBe(2);
+  });
+
+  test('(n) sin permiso de crear no importa ni muestra el botón', async ({ page }) => {
+    await prepararVista(page);
+    await page.evaluate(async () => {
+      window.currentUser = { id: 'v', nombre: 'Viewer', rol: 'viewer', permisos: { 'funcion-control-aav': { ver: true } } };
+      await window.inicializarControlAav();
+    });
+    await expect(page.locator('#btn-importar-informe-aav')).toBeHidden();
+    await page.evaluate(async () => {
+      const t = window.__CDA_MODULES__.controlAav.generarCSV([]);
+      await window.importarInformeAav(new File([t], 'x.csv', { type: 'text/csv' }));
+    });
+    expect(await leerComparativas(page)).toHaveLength(0);
+    expect(await page.evaluate(() => window.__toasts.some((t) => /permiso/.test(t.m)))).toBe(true);
+  });
+});
