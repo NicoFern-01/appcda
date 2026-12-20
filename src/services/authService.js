@@ -327,13 +327,12 @@ async function _asegurarPerfilAdminAncla(rt, username, email) {
       actualizadoEn: new Date().toISOString()
     };
     await rt.setDoc(rt.doc(rt.dbFirebase, 'usuarios', id), doc, { merge: true });
-    console.log('[authService] Perfil de administrador ancla creado en Firestore:', email);
+    console.log('[authService] Perfil de administrador ancla creado en Firestore.');
     return normalizarPerfil(doc, id);
   } catch (e) {
     console.error('[authService] No se pudo crear el perfil del administrador ancla:', {
       codigo: e && e.code,
       mensaje: e && e.message,
-      email,
       id
     });
     return null;
@@ -493,7 +492,7 @@ async function intentarMigrarCuentaLocal(email, username, password, rt, errorEl)
   };
 
   guardarSesion(usuario);
-  console.log('LOGIN EXITOSO (migrado a Firebase Auth):', usuario.username, '| rol:', usuario.rol);
+  console.log('LOGIN EXITOSO (migrado a Firebase Auth) | rol:', usuario.rol);
   globalThis.currentUser = usuario;
   iniciarSesion(usuario);
   _sincronizarTrasLogin(rt);
@@ -547,7 +546,7 @@ export async function handleLogin(event) {
   // Diagnóstico: deja ver EXACTAMENTE qué email se está usando contra Firebase.
   // Si el usuario escribió "admin" y aquí no dice admin@controlcda.com, el
   // problema es de mapeo, no de contraseña.
-  console.log('[authService] Intentando login -> email:', identidad.email,
+  console.log('[authService] Intentando login',
     '| Firebase Auth disponible:', authListo,
     '| proyecto:', rt.dbFirebase ? 'conectado' : 'sin conectar');
 
@@ -592,7 +591,7 @@ export async function handleLogin(event) {
       };
 
       guardarSesion(usuario);
-      console.log('LOGIN EXITOSO (Firebase Auth):', usuario.username, '| rol:', usuario.rol);
+      console.log('LOGIN EXITOSO (Firebase Auth) | rol:', usuario.rol);
       globalThis.currentUser = usuario;
       iniciarSesion(usuario);
       // La sincronizacion se difiere hasta tener sesion (las reglas exigen

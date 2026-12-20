@@ -159,7 +159,7 @@ export const userDirectoryService = {
       // Auth; eso exige el Admin SDK, fuera del alcance del cliente web). La
       // contraseña de esa cuenta es desconocida, así que no se puede reutilizar.
       if (esNombreTomado) {
-        console.warn('[usuarios] Cuenta huerfana en Firebase Auth sin perfil para', email);
+        console.warn('[usuarios] Cuenta huerfana en Firebase Auth sin perfil (email omitido).');
         return {
           ok: false,
           mensaje: 'El nombre ya está tomado en Firebase Authentication (la cuenta existe pero sin perfil). ' +
@@ -181,7 +181,7 @@ export const userDirectoryService = {
           code: error && error.code,
           message: error && error.message,
           path: 'usuarios/' + id,
-          authUser: rt.auth && rt.auth.currentUser ? rt.auth.currentUser.email : null,
+          authUser: rt.auth && rt.auth.currentUser ? 'sesion activa' : null,
           rolSesion: globalThis.currentUser ? globalThis.currentUser.rol : null
         });
         return {

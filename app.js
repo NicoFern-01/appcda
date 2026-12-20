@@ -333,15 +333,6 @@ function togglePasswordVisibility() {
     }
 }
 
-// Mapea un email de Firebase Auth de vuelta al nombre de usuario
-function mapearEmailAUsuario(email) {
-    const emailLimpio = String(email || '').trim().toLowerCase();
-    if (emailLimpio.endsWith('@controlcda.com')) {
-        return emailLimpio.replace('@controlcda.com', '');
-    }
-    return emailLimpio;
-}
-
 // Verifica la contraseña contra un hash guardado, soportando ambos formatos
 // Método A: sha256$salt$hash (nuevo)
 // Método B: hash_xxxxx_yy (antiguo, corto)
@@ -3362,11 +3353,6 @@ function cancelarEdicionPiloto() {
     document.getElementById('piloto-btn-guardar').textContent = 'Agregar Piloto';
     document.getElementById('piloto-btn-guardar').onclick = null;
     document.getElementById('piloto-btn-guardar').addEventListener('click', (e) => { if (e) e.preventDefault(); guardarPilotoOEdicion(e); });
-}
-
-/** Verifica si el usuario actual es Administrador. */
-function esAdminUsuario() {
-    return currentUser && currentUser.rol === 'admin';
 }
 
 // ==================== PILOTOS: DASHBOARD DEL MÓDULO ====================

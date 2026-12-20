@@ -1,0 +1,12 @@
+{
+  "name": "cda-rules-test",
+  "private": true,
+  "type": "module",
+  "description": "Oraculo de firestore.rules: compara reglas (emulador) contra permisosUtil.js del cliente",
+  "scripts": { "test": "firebase emulators:exec --only firestore --project demo-cda-rules \"node rules.test.mjs\" --config firebase.json" },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "firebase": "^12.19.0"
+  }
+}
+

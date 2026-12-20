@@ -2,6 +2,13 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 20/12/2026 (j): ETAPA 7 + decisiones del usuario — DESPLEGADO (commit ca0f37e, push a main)
+- Rendiciones: el borrador también rechaza importes negativos (`validarImportesRendicionNoNegativos`, test en rendiciones-bugs).
+- Reglas: borrado de inventario por módulo propietario (`gElim*`); emulador 1124/1124; **reglas desplegadas** (`npm run deploy:rules`). `secretosGlobal` queda legible por admin/editor/supervisor (decisión: la auditoría ACTC lee la clave desde el navegador).
+- Dependencias: `npm update` (33 → 15 vulnerabilidades; las restantes son transitivas de firebase-tools, requieren v16); Playwright 1.66.1 (navegador reinstalado). Limpieza: `temp_*.txt` quitados del repo, `.gitignore` ampliado.
+- Suite completa s12a: 172 passed, 0 failed. App publicada en gh-pages.
+- Pendiente (decisión del usuario): `public/padron_inicial.html` se publica en Pages; `apis.google.com` en la CSP; logs con emails en authService/userDirectoryService; funciones sin uso `mapearEmailAUsuario` y `esAdminUsuario`; `tests/menu.spec.js.recovery-backup`; copiar el oráculo de reglas al repo.
+
 ## Sesión 20/12/2026 (k): ETAPA 8: consolidación (solo documentación)
 - Creado `.context/auditoria-resumen.md`: resumen de etapas 0-8, decisiones del usuario, pendientes abiertos, despliegue y tests.
 - `techContext.md`: Chart.js/Font Awesome con SRI, fila `DB_VERSION 22`, reglas con permisos por módulo/secretosGlobal/lápidas/meta.
