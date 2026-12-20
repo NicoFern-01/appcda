@@ -2,6 +2,12 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 20/12/2026 (p): FIX móvil — #app-main quedaba en fila (menú y contenido lado a lado) — suite 196 ok
+- Causa: `iniciarSesion` pone `#app-main` en `display:flex` (fila) y es el contenedor real de aside+main; el media query ≤768px solo ponía `body` en columna. Fix: `#app-main { flex-direction: column; }` en el bloque ≤768px de styles.css. Verificado con emulación iPhone (Chromium, isMobile) con datos sembrados y gráficos: aside 402px arriba, main 402px debajo, sin desborde.
+- Lección: mis mediciones anteriores de responsive usaban `#app-main` en `display:block` (no coincidía con el real) y no emulaban móvil → falso "sin desborde". Usar siempre `display:flex` + `devices['iPhone …']`. Plantilla del spec: scratchpad `movil-data.spec.js.bak` (siembra con `window.guardar`).
+- WebKit de Playwright descargado, pero Windows borró `Playwright.exe` tras la 1ª corrida (posible antivirus); no se tocaron exclusiones.
+- Pendientes menores móvil: leyenda del gráfico de categorías corta nombres largos; tabla "Gasto acumulado mes a mes" trunca importes con "…".
+
 ## Sesión 20/12/2026 (o): inactividad 30 min + endurecimiento de sinks innerHTML (S9) — suite 196 ok / 2 omitidas; pendiente commit/deploy
 - Inactividad: `src/services/inactividadService.js` (30 min, aviso a los 28, revisión cada 30 s, `cda_ultima_actividad` en sessionStorage con throttle 15 s); `authService.cerrarSesion/cerrarPorInactividad`; restauración tras F5 respeta el límite (app.js); `main.js` expone `__CDA_MODULES__.inactividad`. Cuota Firebase: 0. Test: tests/sesion-inactividad.spec.js (4).
 - Auditoría innerHTML: 325 sinks, 283 seguros, ~42 de riesgo corregidos en app.js: `fechaSegura()` (escapa formatearFechaVisual) en ~12 vistas, `srcImagenSegura()` para src de imágenes (solo https/http y data:image png/jpg/gif/webp; SVG ya no), números con Number(), ids en onclick con `escapeHtml(JSON.stringify(id))`, atributos escapados, `<tr>` anidado quitado en autorizaciones. Test: tests/xss-sinks-s9.spec.js.
