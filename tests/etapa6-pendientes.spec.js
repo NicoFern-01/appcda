@@ -324,15 +324,17 @@ test('(6) un id con comillas no rompe el atributo onclick de la tabla de categor
     window.puedeEditar = () => true;
     const db = { categorias: [{ id: "1');window.__pwn=1;('", nombre: 'Cat X', descripcion: '' }], circuitos: [] };
     window.getTodos = async (s) => db[s] || [];
+    window.__recibidos = [];
+    window.editarCategoria = (id) => window.__recibidos.push(id);
+    window.eliminarCategoria = (id) => window.__recibidos.push(id);
     await window.listarCategoriasCircuitos();
     const botones = [...document.querySelectorAll('#config-categorias-body button')];
-    return { onclicks: botones.map(b => b.getAttribute('onclick')), pwn: window.__pwn };
+    botones.forEach(b => b.click());
+    return { n: botones.length, recibidos: window.__recibidos, pwn: window.__pwn };
   });
-  expect(r.onclicks.length).toBe(2);
-  for (const o of r.onclicks) {
-    expect(o).not.toContain('__pwn');
-    expect(o).toMatch(/^(editar|eliminar)Categoria\(NaN\)$/);
-  }
+  // El id (no numérico) viaja como cadena: el handler lo recibe tal cual y nada se ejecuta.
+  expect(r.n).toBe(2);
+  expect(r.recibidos).toEqual(["1');window.__pwn=1;('", "1');window.__pwn=1;('"]);
   expect(r.pwn).toBe(0);
 });
 

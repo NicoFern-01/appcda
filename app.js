@@ -8,6 +8,21 @@ function escapeHtml(str) {
     return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+// Id listo para usar dentro de un atributo onclick="fn(...)". Los ids numéricos
+// quedan como número; los demás (p. ej. UUID) como cadena JSON escapada para HTML.
+// Number(id) rompía los ids no numéricos (NaN → "not a valid key" en IndexedDB).
+function idParaOnclick(id) {
+    const s = String(id ?? '');
+    if (/^-?\d{1,15}$/.test(s)) return s;
+    return escapeHtml(JSON.stringify(s));
+}
+
+// Id como clave de IndexedDB: número si es numérico, cadena si no.
+function idComoClave(valor) {
+    const s = String(valor ?? '');
+    return /^-?\d{1,15}$/.test(s) ? Number(s) : s;
+}
+
 // Redondea a 2 decimales un importe monetario (evita 0.1+0.2 = 0.30000000000000004)
 function redondear2(n) {
     return Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -1301,18 +1316,18 @@ async function listarCompetencias() {
             const puedeEditarComp = puedeEditar('editar') || puedeEditar('eliminar');
             const accionesHtml = puedeEditarComp ? `
                 <div class="list-actions">
-                    <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
-                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${Number(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${Number(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+                    <button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </div>
             ` : `
                 <div class="list-actions">
-                    <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                    <button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
                 </div>
             `;
             li.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div style="flex:1;min-width:200px;">
-                    <button class="link-like" onclick="editarCompetencia(${Number(comp.id)})">${escapeHtml(comp.nombre)}</button>${docBtn}
+                    <button class="link-like" onclick="editarCompetencia(${idParaOnclick(comp.id)})">${escapeHtml(comp.nombre)}</button>${docBtn}
                     <div class="meta"><i class="fa-solid fa-hashtag"></i> ${codigoHtml}</div>
                     <div class="meta">${formatearFechaVisual(comp.fechaInicio)} - ${formatearFechaVisual(comp.fechaFin)}</div>
                 </div>
@@ -1359,10 +1374,10 @@ async function listarCompetencias() {
         const montoFacturarComp = montoFacturarSinples + montoFacturarDetallado;
 
         const puedeEditarComp = puedeEditar('editar') || puedeEditar('eliminar');
-        const viewBtn = `<button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>`;
+        const viewBtn = `<button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>`;
         const editActions = `
-            ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${Number(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-            ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${Number(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+            ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+            ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
         `;
         const editorActions = viewBtn + editActions;
 
@@ -1383,7 +1398,7 @@ async function listarCompetencias() {
         
         let totalHtml;
         if (puedeEditarTotal) {
-            totalHtml = `<span class="costo-label ${costoClass}" style="color:var(--accent);font-weight:700;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${Number(comp.id)})" title="${tooltipText}">
+            totalHtml = `<span class="costo-label ${costoClass}" style="color:var(--accent);font-weight:700;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${idParaOnclick(comp.id)})" title="${tooltipText}">
                 $${costoComp.toLocaleString(undefined,{minimumFractionDigits:2})}
                 ${tieneManual ? '<i class="fa-solid fa-pencil" style="font-size:0.7rem;margin-left:4px;opacity:0.7;"></i>' : '<i class="fa-regular fa-pen-to-square" style="font-size:0.65rem;margin-left:4px;opacity:0.4;"></i>'}
             </span>`;
@@ -1397,7 +1412,7 @@ async function listarCompetencias() {
         
         let montoFacturarHtml;
         if (puedeEditarMontoFacturar) {
-            montoFacturarHtml = `<span class="costo-label ${montoFacturarClass}" style="color:var(--accent);font-weight:700;cursor:pointer;white-space:nowrap;" onclick="editarMontoFacturarInplace(${Number(comp.id)})" title="${tieneMontoFacturarManual ? 'Valor editado manualmente. Haga clic para modificar o restaurar cálculo automático.' : 'Calculado automáticamente. Haga clic para editar.'}">
+            montoFacturarHtml = `<span class="costo-label ${montoFacturarClass}" style="color:var(--accent);font-weight:700;cursor:pointer;white-space:nowrap;" onclick="editarMontoFacturarInplace(${idParaOnclick(comp.id)})" title="${tieneMontoFacturarManual ? 'Valor editado manualmente. Haga clic para modificar o restaurar cálculo automático.' : 'Calculado automáticamente. Haga clic para editar.'}">
                 <i class="fa-solid fa-file-invoice" style="font-size:0.85rem;margin-right:4px;"></i>${formatearMoneda(montoFacturarDisplay)}
                 ${tieneMontoFacturarManual ? '<i class="fa-solid fa-pencil" style="font-size:0.7rem;margin-left:4px;opacity:0.7;"></i>' : '<i class="fa-regular fa-pen-to-square" style="font-size:0.65rem;margin-left:4px;opacity:0.4;"></i>'}
             </span>`;
@@ -1499,7 +1514,7 @@ async function verCompetencia(id) {
     let montoFacturarStatCard;
     if (puedeEditar('editar')) {
         montoFacturarStatCard = `
-            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarMontoFacturarInplace(${Number(comp.id)})" title="Clic para editar">
+            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarMontoFacturarInplace(${idParaOnclick(comp.id)})" title="Clic para editar">
                 <div class="stat-info"><h3 style="font-size:0.85rem;">Monto a Facturar</h3>
                 <p style="font-size:1.1rem;color:var(--accent);font-weight:700;">
                     <i class="fa-solid fa-file-invoice" style="font-size:0.9rem;margin-right:4px;"></i>${formatearMoneda(montoFacturarDisplay)}
@@ -1519,7 +1534,7 @@ async function verCompetencia(id) {
     let totalGastosStatCard;
     if (puedeEditar('editar')) {
         totalGastosStatCard = `
-            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${Number(comp.id)})" title="Clic para editar">
+            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${idParaOnclick(comp.id)})" title="Clic para editar">
                 <div class="stat-info"><h3 style="font-size:0.85rem;">Total Gastos</h3>
                 <p style="font-size:1.1rem;color:var(--accent);font-weight:700;">
                     <i class="fa-solid fa-dollar-sign" style="font-size:0.9rem;margin-right:4px;"></i>${formatearMoneda(costoComp)}
@@ -1929,13 +1944,13 @@ async function listarGastos() {
 
         const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
-                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarGastoRapido(${Number(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${Number(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+                <button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarGastoRapido(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                <button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
             </td>
         `;
 
@@ -2283,8 +2298,8 @@ async function listarStaff() {
     filtrado.forEach(s => {
         const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarStaff(${Number(s.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarStaff(${Number(s.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarStaff(${idParaOnclick(s.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarStaff(${idParaOnclick(s.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         const tr = document.createElement('tr');
@@ -2551,7 +2566,7 @@ async function listarEstadisticasPersonal() {
                 </div>
             </td>
             <td style="text-align:center;">
-                <button type="button" class="action-btn stats-eye-btn" data-competencias="${escapeHtml(JSON.stringify(item.competenciasAsistidas.map(c => ({ codigo: c.codigo || '', nombre: c.nombre }))))}" onclick="verDetalleAsistencia(${Number(item.persona.id)}, JSON.parse(this.dataset.competencias))" title="Ver carreras asistidas" style="cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;">
+                <button type="button" class="action-btn stats-eye-btn" data-competencias="${escapeHtml(JSON.stringify(item.competenciasAsistidas.map(c => ({ codigo: c.codigo || '', nombre: c.nombre }))))}" onclick="verDetalleAsistencia(${idParaOnclick(item.persona.id)}, JSON.parse(this.dataset.competencias))" title="Ver carreras asistidas" style="cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;">
                     <i class="fa-solid fa-eye"></i>
                 </button>
             </td>
@@ -4829,7 +4844,7 @@ async function listarPenalidades() {
 
         // PDFs heredados (cargados antes del cambio a enlace): siguen abriéndose.
         const pdfsHtml = pdfs.map((a, i) =>
-            `<button type="button" class="btn btn-secondary" style="padding:0.2rem 0.45rem;font-size:0.75rem;" title="Abrir PDF ${i + 1}" onclick="abrirPdfPenalidad(${Number(p.id)}, ${i})"><i class="fa-solid fa-file-pdf"></i> ${i + 1}</button>`
+            `<button type="button" class="btn btn-secondary" style="padding:0.2rem 0.45rem;font-size:0.75rem;" title="Abrir PDF ${i + 1}" onclick="abrirPdfPenalidad(${idParaOnclick(p.id)}, ${i})"><i class="fa-solid fa-file-pdf"></i> ${i + 1}</button>`
         ).join(' ');
 
         const archivosHtml = [enlaceHtml, pdfsHtml].filter(Boolean).join(' ')
@@ -4846,8 +4861,8 @@ async function listarPenalidades() {
             <td style="max-width:280px;white-space:pre-wrap;">${escapeHtml(String(p.motivo || ''))}</td>
             <td style="text-align:center;white-space:nowrap;">${archivosHtml}</td>
             <td class="editor-only" style="text-align:right;white-space:nowrap;">
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Editar penalidad (agregar o cambiar enlace)" onclick="editarPenalidad(${Number(p.id)})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar penalidad" onclick="eliminarPenalidad(${Number(p.id)})"><i class="fa-solid fa-trash"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Editar penalidad (agregar o cambiar enlace)" onclick="editarPenalidad(${idParaOnclick(p.id)})"><i class="fa-solid fa-pen-to-square"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar penalidad" onclick="eliminarPenalidad(${idParaOnclick(p.id)})"><i class="fa-solid fa-trash"></i></button>
             </td>
         </tr>`;
     }).join('');
@@ -5123,8 +5138,8 @@ function renderAutorizacionesPagina() {
             <td>${escapeHtml(String(a.categoria || ''))}</td>
             <td style="text-align:center;white-space:nowrap;">${enlace}</td>
             <td class="editor-only" style="text-align:right;white-space:nowrap;">
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;margin-right:0.35rem;" title="Editar autorización (agregar o cambiar enlace)" onclick="editarAutorizacion(${Number(a.id)})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar autorización" onclick="eliminarAutorizacion(${Number(a.id)})"><i class="fa-solid fa-trash"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;margin-right:0.35rem;" title="Editar autorización (agregar o cambiar enlace)" onclick="editarAutorizacion(${idParaOnclick(a.id)})"><i class="fa-solid fa-pen-to-square"></i></button>
+                <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar autorización" onclick="eliminarAutorizacion(${idParaOnclick(a.id)})"><i class="fa-solid fa-trash"></i></button>
             </td>
         </tr>`;
         fragment.appendChild(tr);
@@ -6698,8 +6713,8 @@ async function listarCategoriasCircuitos() {
         categorias.forEach(c => {
             const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
                 <td style="text-align:right;">
-                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCategoria(${Number(c.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCategoria(${Number(c.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
+                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCategoria(${idParaOnclick(c.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCategoria(${idParaOnclick(c.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </td>
             ` : '';
             catBody.innerHTML += `
@@ -6718,8 +6733,8 @@ async function listarCategoriasCircuitos() {
         circuitos.forEach(c => {
             const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
                 <td style="text-align:right;">
-                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCircuito(${Number(c.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCircuito(${Number(c.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
+                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCircuito(${idParaOnclick(c.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCircuito(${idParaOnclick(c.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </td>
             ` : '';
             circBody.innerHTML += `
@@ -8089,10 +8104,10 @@ async function abrirModalGestorCategorias() {
         div.innerHTML = `
             <span style="font-weight: 500;">${escapeHtml(cat.nombre)}</span>
             <div style="display: flex; gap: 0.5rem;">
-                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarCategoriaGasto(${Number(cat.id)})" title="Editar">
+                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarCategoriaGasto(${idParaOnclick(cat.id)})" title="Editar">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
-                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarCategoriaGasto(${Number(cat.id)})" title="Eliminar">
+                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarCategoriaGasto(${idParaOnclick(cat.id)})" title="Eliminar">
                     <i class="fa-solid fa-trash"></i>
                 </button>
             </div>
@@ -8159,10 +8174,10 @@ async function abrirModalGestorConceptos() {
         div.innerHTML = `
             <span style="font-weight: 500;">${escapeHtml(conc.nombre)}</span>
             <div style="display: flex; gap: 0.5rem;">
-                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarConceptoGasto(${Number(conc.id)})" title="Editar">
+                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarConceptoGasto(${idParaOnclick(conc.id)})" title="Editar">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
-                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarConceptoGasto(${Number(conc.id)})" title="Eliminar">
+                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarConceptoGasto(${idParaOnclick(conc.id)})" title="Eliminar">
                     <i class="fa-solid fa-trash"></i>
                 </button>
             </div>
@@ -8540,10 +8555,10 @@ async function listarRendiciones() {
 
         const acciones = `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verRendicion(${Number(r.id)})" title="Ver detalle" style="min-width:32px;display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-eye"></i></button>
-                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarRendicion(${Number(r.id)})" title="Editar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                ${puedeEditar('crear') ? `<button class="action-btn" onclick="duplicarRendicionId(${Number(r.id)})" title="Duplicar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-copy"></i></button>` : ''}
-                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarRendicion(${Number(r.id)})" title="Eliminar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-trash"></i></button>` : ''}
+                <button class="action-btn" onclick="verRendicion(${idParaOnclick(r.id)})" title="Ver detalle" style="min-width:32px;display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-eye"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarRendicion(${idParaOnclick(r.id)})" title="Editar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('crear') ? `<button class="action-btn" onclick="duplicarRendicionId(${idParaOnclick(r.id)})" title="Duplicar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-copy"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarRendicion(${idParaOnclick(r.id)})" title="Eliminar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         `;
 
@@ -10060,10 +10075,10 @@ async function abrirModalGestorProveedores() {
         div.innerHTML = `
             <span style="font-weight: 500;">${escapeHtml(prov.nombre)} ${prov.cuit ? '('+escapeHtml(prov.cuit)+')' : ''}</span>
             <div style="display: flex; gap: 0.5rem;">
-                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarProveedorModal(${Number(prov.id)})" title="Editar">
+                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarProveedorModal(${idParaOnclick(prov.id)})" title="Editar">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
-                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarProveedorModal(${Number(prov.id)})" title="Eliminar">
+                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarProveedorModal(${idParaOnclick(prov.id)})" title="Eliminar">
                     <i class="fa-solid fa-trash"></i>
                 </button>
             </div>
@@ -10481,7 +10496,7 @@ function tipoBienEfectivoV9(art, categorias) {
     try {
         if (art && art.tipoBien) return art.tipoBien;
         const lista = Array.isArray(categorias) ? categorias : [];
-        const cat = lista.find(c => c && Number(c.id) === Number(art && art.categoriaId));
+        const cat = lista.find(c => c && String(c.id) === String(art && art.categoriaId));
         if (cat && cat.tipoBien) return cat.tipoBien;
         // Última línea de defensa: 'sector' (ubicación física asignada) solo se guarda en
         // Bienes de Uso. Si el artículo lo tiene poblado sin tipoBien heredable, es un bien de uso.
@@ -10498,7 +10513,7 @@ async function resolverTipoBienArticuloV9(art) {
     try {
         if (art && art.tipoBien) return art.tipoBien;
         if (art && art.categoriaId) {
-            const cat = await obtenerPorId('categoriasInventario', Number(art.categoriaId));
+            const cat = await obtenerPorId('categoriasInventario', idComoClave(art.categoriaId));
             if (cat && cat.tipoBien) return cat.tipoBien;
         }
         if (art && art.sector) return 'bien_uso';
@@ -10539,7 +10554,7 @@ async function renderDashboardInventario() {
 
     for (const art of articulos) {
         if (art.activo === false) continue;
-        const cat = categorias.find(c => c.id === Number(art.categoriaId));
+        const cat = categorias.find(c => String(c.id) === String(art.categoriaId));
         const catName = cat ? cat.nombre : 'Sin categoría';
         if (!articulosPorCat[catName]) articulosPorCat[catName] = 0;
         articulosPorCat[catName]++;
@@ -10743,7 +10758,7 @@ async function listarArticulos() {
       // Blindaje por artículo (Fase 3-hotfix): si el cálculo de stock/estados de UN artículo
       // falla, se registra el error y se pinta una fila genérica; la tabla NUNCA queda vacía.
       try {
-        const cat = categorias.find(c => c.id === Number(art.categoriaId));
+        const cat = categorias.find(c => String(c.id) === String(art.categoriaId));
         const catName = cat ? cat.nombre : '-';
 
         // FASE 3 (corrección): cálculo de stock según Tipo de Bien.
@@ -10882,15 +10897,15 @@ async function listarArticulos() {
 
         const acciones = puedeEditar('editar') || puedeEditar('crear') || puedeEditar('eliminar') ? `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verArticulo(${Number(art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
-                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarArticulo(${Number(art.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                ${puedeEditar('crear') ? `<button class="action-btn" onclick="duplicarArticulo(${Number(art.id)})" title="Duplicar"><i class="fa-solid fa-copy"></i></button>` : ''}
-                ${esAdmin() ? `<button class="action-btn" onclick="abrirAjusteStockAdmin(${Number(art.id)})" title="Ajustar Stock (solo Administrador)"><i class="fa-solid fa-sliders"></i></button>` : ''}
-                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarArticulo(${Number(art.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+                <button class="action-btn" onclick="verArticulo(${idParaOnclick(art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarArticulo(${idParaOnclick(art.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('crear') ? `<button class="action-btn" onclick="duplicarArticulo(${idParaOnclick(art.id)})" title="Duplicar"><i class="fa-solid fa-copy"></i></button>` : ''}
+                ${esAdmin() ? `<button class="action-btn" onclick="abrirAjusteStockAdmin(${idParaOnclick(art.id)})" title="Ajustar Stock (solo Administrador)"><i class="fa-solid fa-sliders"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarArticulo(${idParaOnclick(art.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verArticulo(${Number(art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
+                <button class="action-btn" onclick="verArticulo(${idParaOnclick(art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
             </td>
         `;
 
@@ -10920,7 +10935,7 @@ async function listarArticulos() {
               <td><span class="stock-badge ${stockFallback === 0 ? 'stock-out' : 'stock-ok'}"><i class="fa-solid fa-cube"></i> ${stockFallback}</span></td>
               <td><span class="badge ${activoFb ? 'badge-active' : 'badge-inactive'}">${activoFb ? 'Activo' : 'Inactivo'}</span></td>
               <td>-</td>
-              <td style="text-align:right;"><button class="action-btn" onclick="verArticulo(${Number(art && art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button></td>
+              <td style="text-align:right;"><button class="action-btn" onclick="verArticulo(${idParaOnclick(art && art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button></td>
           `;
           tbody.appendChild(trFb);
       }
@@ -10945,9 +10960,9 @@ async function verArticulo(id) {
         getTodos('ubicacionesInventario')
     ]);
     
-    const cat = categorias.find(c => c.id === Number(art.categoriaId));
+    const cat = categorias.find(c => String(c.id) === String(art.categoriaId));
     const catName = cat ? cat.nombre : '-';
-    const sub = categorias.find(c => c.id === Number(art.subcategoriaId));
+    const sub = categorias.find(c => String(c.id) === String(art.subcategoriaId));
     const subName = sub ? sub.nombre : '-';
     
     let stock = 0;
@@ -11183,9 +11198,9 @@ async function cargarSelectoresArticulo() {
 
     const selSub = document.getElementById('articulo-subcategoria');
     const savedSub = selSub.value;
-    const catId = Number(selCat.value);
+    const catId = selCat.value;
     selSub.innerHTML = '<option value="">Sin subcategoría</option>';
-    subcategorias.filter(s => Number(s.categoriaId) === catId).forEach(s => {
+    subcategorias.filter(s => String(s.categoriaId) === String(catId)).forEach(s => {
         selSub.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)}</option>`;
     });
     selSub.value = savedSub;
@@ -11207,7 +11222,7 @@ async function onCambioCategoriaArticulo() {
         if (infoEl) infoEl.style.display = 'none';
         return;
     }
-    const cat = await obtenerPorId('categoriasInventario', Number(catId));
+    const cat = await obtenerPorId('categoriasInventario', idComoClave(catId));
     const controlaTalles = cat && cat.controlaTalles;
 
     // ===== HERENCIA AUTOMÁTICA DEL TIPO DE BIEN =====
@@ -11230,7 +11245,7 @@ async function onCambioCategoriaArticulo() {
     const selSub = document.getElementById('articulo-subcategoria');
     const savedSub = selSub.value;
     selSub.innerHTML = '<option value="">Sin subcategoría</option>';
-    subcategorias.filter(s => Number(s.categoriaId) === Number(catId)).forEach(s => {
+    subcategorias.filter(s => String(s.categoriaId) === String(catId)).forEach(s => {
         selSub.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)}</option>`;
     });
     selSub.value = savedSub;
@@ -11554,7 +11569,7 @@ async function guardarArticuloForm(e) {
     const duplicado = todos.find(a => a.codigo === codigo && String(a.id) !== String(id));
     if (duplicado) { mostrarToast('Ya existe un artículo con ese código.', 'error'); return; }
 
-    const cat = await obtenerPorId('categoriasInventario', Number(catId));
+    const cat = await obtenerPorId('categoriasInventario', idComoClave(catId));
     const controlaTalles = cat && cat.controlaTalles;
     const stockMinimo = Number(document.getElementById('articulo-stock-minimo').value);
     if (!Number.isFinite(stockMinimo) || stockMinimo < 0) {
@@ -11595,7 +11610,7 @@ async function guardarArticuloForm(e) {
         codigo,
         nombre: nombreArticulo,
         descripcion: document.getElementById('articulo-descripcion').value.trim(),
-        categoriaId: Number(catId),
+        categoriaId: idComoClave(catId),
         subcategoriaId: document.getElementById('articulo-subcategoria').value || null,
         marca: document.getElementById('articulo-marca').value.trim(),
         modelo: document.getElementById('articulo-modelo').value.trim(),
@@ -12016,7 +12031,7 @@ async function exportarArticulosExcel() {
     }
 
     for (const art of articulos) {
-        const cat = categorias.find(c => c.id === Number(art.categoriaId));
+        const cat = categorias.find(c => String(c.id) === String(art.categoriaId));
         const catName = cat ? cat.nombre : '-';
         const stock = calcularStockArticulo(art, articuloTalles);
         const estado = art.activo !== false ? 'Activo' : 'Inactivo';
@@ -12135,8 +12150,8 @@ async function listarMovimientosInventario() {
                 ${mov.ubicacionOrigen || mov.ubicacionDestino ? `<div class="mov-meta">📍 ${escapeHtml([mov.ubicacionOrigen, mov.ubicacionDestino].filter(Boolean).join(' → '))}</div>` : ''}
             </div>
             <div class="mov-qty">${c.signo}${c.cantidad}</div>
-            ${esAdmin() && puedeEditar('editar') && !movimientoDeEntrega ? `<button class="action-btn mov-edit-btn" onclick="editarMovimientoInventario(${Number(mov.id)})" title="Editar movimiento (recalcula el stock)"><i class="fa-solid fa-gear"></i></button>` : ''}
-            ${esAdmin() && puedeEditar('eliminar') && !movimientoDeEntrega ? `<button class="action-btn delete mov-delete-btn" onclick="eliminarMovimientoInventario(${Number(mov.id)})" title="Eliminar movimiento (revierte el stock)"><i class="fa-solid fa-trash"></i></button>` : ''}
+            ${esAdmin() && puedeEditar('editar') && !movimientoDeEntrega ? `<button class="action-btn mov-edit-btn" onclick="editarMovimientoInventario(${idParaOnclick(mov.id)})" title="Editar movimiento (recalcula el stock)"><i class="fa-solid fa-gear"></i></button>` : ''}
+            ${esAdmin() && puedeEditar('eliminar') && !movimientoDeEntrega ? `<button class="action-btn delete mov-delete-btn" onclick="eliminarMovimientoInventario(${idParaOnclick(mov.id)})" title="Eliminar movimiento (revierte el stock)"><i class="fa-solid fa-trash"></i></button>` : ''}
         `;
         container.appendChild(item);
     }
@@ -12770,7 +12785,7 @@ async function onCambioArticuloMovimiento() {
     // El artículo heredó el tipoBien de su categoría. Si no lo tiene, se re-deriva desde la categoría padre.
     let tipoBien = art && art.tipoBien;
     if (!tipoBien && art && art.categoriaId) {
-        const cat = await obtenerPorId('categoriasInventario', Number(art.categoriaId));
+        const cat = await obtenerPorId('categoriasInventario', idComoClave(art.categoriaId));
         tipoBien = (cat && cat.tipoBien) || 'consumible';
     }
     if (!tipoBien) tipoBien = 'consumible';
@@ -13600,7 +13615,7 @@ async function listarEntregas() {
                 <span style="font-size:0.8rem;color:var(--text-secondary);">#${entrega.id}</span>
                 ${puedeEditar('eliminar') ? `
                     <div style="display:flex;gap:0.5rem;">
-                        <button class="action-btn delete" onclick="eliminarEntrega(${Number(entrega.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
+                        <button class="action-btn delete" onclick="eliminarEntrega(${idParaOnclick(entrega.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
                     </div>
                 ` : ''}
             </div>
@@ -14977,16 +14992,16 @@ function renderizarAlojamientos(lista) {
         const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(direccionCompleta)}`;
 
         const accionVer = `
-            <button class="action-btn" onclick="verAlojamiento(${Number(a.id)})" title="Ver detalle" style="color:var(--accent-blue);"><i class="fa-solid fa-eye"></i></button>
+            <button class="action-btn" onclick="verAlojamiento(${idParaOnclick(a.id)})" title="Ver detalle" style="color:var(--accent-blue);"><i class="fa-solid fa-eye"></i></button>
         `;
         const accionMaps = `
             <a href="${mapsUrl}" target="_blank" class="action-btn" title="Ver en Google Maps" style="color:var(--accent-green);"><i class="fa-solid fa-map-location-dot"></i></a>
         `;
         const accionEditar = puedeEditar('editar') ? `
-            <button class="action-btn" onclick="editarAlojamiento(${Number(a.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
+            <button class="action-btn" onclick="editarAlojamiento(${idParaOnclick(a.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
         ` : '';
         const accionEliminar = puedeEditar('eliminar') ? `
-            <button class="action-btn delete" onclick="eliminarAlojamiento(${Number(a.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
+            <button class="action-btn delete" onclick="eliminarAlojamiento(${idParaOnclick(a.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
         ` : '';
 
         card.innerHTML = `
