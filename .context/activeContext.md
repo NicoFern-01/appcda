@@ -6,7 +6,7 @@
 - **Causa**: un agente de la etapa 6 cambió ~51 `onclick="fn(${x.id})"` a `Number(x.id)`; con ids UUID da NaN → `DataError: not a valid key` (el lápiz no hacía nada). Los datos reales tienen artículos/tiposSancion con id UUID. Antes (`${x.id}` crudo) tampoco funcionaba con UUID (sintaxis inválida).
 - **app.js**: helpers `idParaOnclick(id)` (número si es entero, si no JSON escapado para HTML) e `idComoClave(v)`; reemplazados los 51 onclick; comparaciones de categoría de artículos por `String(...)` en vez de `Number(art.categoriaId)` (dashboard de inventario, listado, detalle, etc.); `categoriaId: idComoClave(catId)` al guardar.
 - **index.html**: texto de Configuración (Serper) ahora dice `secretosGlobal/serper`.
-- **Test nuevo**: `tests/inventario-ids-no-numericos.spec.js` (1/1). Suite completa s10a pendiente de leer.
+- **Test nuevo**: `tests/inventario-ids-no-numericos.spec.js` (1/1). Suite completa s10a: 168 passed, 1 failed (etapa6 (6), test viejo que esperaba `NaN`; reescrito para verificar que el handler recibe el id exacto y no se ejecuta código; spec 21/21). Commit 4058c72 y publicado en gh-pages.
 - **Observado en consola del usuario (no resuelto)**: `No se pudo descargar 'tiposMovimiento'/'tiposSancion'/'ubicacionesInventario'` (objeto sin expandir); editor `graciela` intenta subir `configuracionGlobal/1` y recibe permission-denied (esperado por reglas); timeouts de nube en el primer login de admin (la capa de timeouts los reintenta).
 
 ## Sesión 20/12/2026 (h): pendientes etapa 6 — timeouts de nube, ventana de lápidas, reglas acotadas — VERIFICADO
