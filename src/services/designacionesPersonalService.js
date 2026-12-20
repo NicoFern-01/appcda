@@ -1,8 +1,7 @@
 import { verificarPermiso } from '../utils/permisosUtil.js';
 import persistenceService from './persistenceService.js';
 
-const STORE_DESIGNACIONES = 'designacionesPersonal';
-const STORE_CORREOS = 'listaCorreosDesignaciones';
+const STORE_DESIGNACIONES = 'designacionesPersonal';const STORE_CORREOS = 'listaCorreosDesignaciones';
 const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 
 const estado = {

@@ -27,6 +27,7 @@ import { ADMINS_ANCLA } from './services/authCredentials.js';
 import viewManager from './services/viewManager.js';
 import { views } from './views/index.js';
 import designacionesPersonalService from './services/designacionesPersonalService.js';
+import * as controlAavService from './services/controlAavService.js';
 
 // Registrar los adaptadores de vistas en el router (idempotente y seguro).
 VIEW_IDS.forEach((id) => {
@@ -49,6 +50,7 @@ if (typeof window !== 'undefined') {
     vistas: viewManager,
     usuarios: userDirectoryService,
     designacionesPersonal: designacionesPersonalService,
+    controlAav: controlAavService,
     // Lista de cuentas administradoras ancla. app.js la usa para la purga de
     // perfiles (siempre debe conservar al admin ancla).
     credenciales: { ADMINS_ANCLA },

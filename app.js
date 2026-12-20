@@ -5,7 +5,33 @@ function escapeHtml(str) {
     if (str === null || str === undefined) return '';
     const div = document.createElement('div');
     div.textContent = String(str);
-    return div.innerHTML;
+    return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// Redondea a 2 decimales un importe monetario (evita 0.1+0.2 = 0.30000000000000004)
+function redondear2(n) {
+    return Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
+}
+
+// Fecha de día LOCAL en formato YYYY-MM-DD (toISOString usa UTC y en AR da el día siguiente pasadas las 21 h)
+function fechaLocalISO(d = new Date()) {
+    const dd = (d instanceof Date) ? d : new Date(d);
+    const m = String(dd.getMonth() + 1).padStart(2, '0');
+    const dia = String(dd.getDate()).padStart(2, '0');
+    return `${dd.getFullYear()}-${m}-${dia}`;
+}
+
+// Devuelve la URL normalizada solo si es absoluta http:, https: o mailto:; '' en otro caso
+function urlSegura(url) {
+    try {
+        let crudo = String(url || '').trim();
+        // Pegado típico sin esquema (drive.google.com/...): se asume https. Solo si parece un dominio.
+        if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?([/?#].*)?$/i.test(crudo)) crudo = 'https://' + crudo;
+        const u = new URL(crudo);
+        return (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') ? u.href : '';
+    } catch (e) {
+        return '';
+    }
 }
 
 // ==================== COLORES DE VARIACIÓN DE LOS GRÁFICOS ====================
@@ -183,19 +209,34 @@ document.addEventListener('DOMContentLoaded', async () => {
                 refrescarGraficosTema();
             });
         }
+        // Firebase se conecta y la sync inicial corre EN SEGUNDO PLANO (no bloquea
+        // la restauración de sesión ni la UI). Los datos por defecto y las
+        // migraciones se encadenan DESPUÉS de esa sync para no operar sobre datos
+        // locales a medio bajar (o de inmediato si no hay sesión / se saltó la sync).
         await inicializarFirebase();
-        await inicializarDatosPorDefecto();
+        // La promesa queda expuesta (window.__CDA_ARRANQUE__) para poder esperar el
+        // fin de la cadena de arranque (sync inicial + datos por defecto + migraciones).
+        window.__CDA_ARRANQUE__ = (async () => {
+            try {
+                if (typeof esperarSyncInicial === 'function') await esperarSyncInicial();
+                await inicializarDatosPorDefecto();
 
-        // FASE 1: migración del esquema de inventario a stock por ubicación (DB v9).
-        // Idempotente: solo se ejecuta una vez (flag en localStorage).
-        try {
-            await migrarInventarioV9();
-            await migrarTiposMovimientoV10();
-            await migrarTiposSancionV14();
-        } catch (err) {
-            console.warn('La migración V9 no pudo completarse en este arranque:', err);
-        }
-        
+                // FASE 1: migración del esquema de inventario a stock por ubicación (DB v9).
+                // Idempotente: solo se ejecuta una vez (flag en localStorage).
+                try {
+                    await migrarInventarioV9();
+                    await migrarTiposMovimientoV10();
+                    await migrarTiposSancionV14();
+                } catch (err) {
+                    console.warn('La migración V9 no pudo completarse en este arranque:', err);
+                }
+            } catch (error) {
+                console.error('Error al inicializar los datos por defecto:', error);
+            }
+            // Refresca la vista activa con el mecanismo existente (re-render local).
+            window.dispatchEvent(new CustomEvent('firebase-sync-complete', { detail: { origen: 'arranque' } }));
+        })();
+
         // Restaurar sesión desde localStorage si existe
         const sessionStr = localStorage.getItem('cda_session');
         if (sessionStr) {
@@ -428,10 +469,10 @@ function aplicarControlDeAcceso(rol) {
     }
 }
 
-function puedeEditar() {
+function puedeEditar(accion = 'editar', modulo) {
     const v = typeof window !== 'undefined' ? window.__CDA_MODULES__?.vistas : null;
-    if (v && typeof v.puedeEditar === 'function') return v.puedeEditar();
-    return currentUser && (currentUser.rol === 'admin' || currentUser.rol === 'editor');
+    if (v && typeof v.puedeEditar === 'function') return v.puedeEditar(accion, modulo);
+    return false;
 }
 
 function esAdmin() {
@@ -1252,25 +1293,26 @@ async function listarCompetencias() {
         const ul = document.createElement('ul');
         ul.className = 'competition-list-compact';
         competenciasFiltradas.forEach(comp => {
-            const docBtn = comp.documentosUrl ? `<a href="${comp.documentosUrl}" target="_blank" class="action-btn" title="Ver documentos (OneDrive)" style="margin-left:10px;color:var(--accent);vertical-align:middle;"><i class="fa-solid fa-folder-open"></i></a>` : '';
+            const docUrlSegura = urlSegura(comp.documentosUrl);
+            const docBtn = docUrlSegura ? `<a href="${escapeHtml(docUrlSegura)}" target="_blank" rel="noopener noreferrer" class="action-btn" title="Ver documentos (OneDrive)" style="margin-left:10px;color:var(--accent);vertical-align:middle;"><i class="fa-solid fa-folder-open"></i></a>` : '';
             const li = document.createElement('li');
             li.className = 'competition-list-item';
-            const codigoHtml = esAdmin() ? comp.codigo : `<span class="blur-readonly" style="display:inline-block;font-family:monospace;font-size:0.85rem;">${comp.codigo || 'SIN CÓDIGO'}</span>`;
-            const puedeEditarComp = puedeEditar() || esSupervisor();
+            const codigoHtml = esAdmin() ? escapeHtml(comp.codigo) : `<span class="blur-readonly" style="display:inline-block;font-family:monospace;font-size:0.85rem;">${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</span>`;
+            const puedeEditarComp = puedeEditar('editar') || puedeEditar('eliminar');
             const accionesHtml = puedeEditarComp ? `
                 <div class="list-actions">
-                    <button class="action-btn" onclick="verCompetencia(${comp.id})" title="Ver"><i class="fa-solid fa-eye"></i></button>
-                    <button class="action-btn" onclick="editarCompetencia(${comp.id})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
-                    <button class="action-btn delete" onclick="eliminarCompetencia(${comp.id})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
+                    <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${Number(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${Number(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </div>
             ` : `
                 <div class="list-actions">
-                    <button class="action-btn" onclick="verCompetencia(${comp.id})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                    <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
                 </div>
             `;
             li.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div style="flex:1;min-width:200px;">
-                    <button class="link-like" onclick="editarCompetencia(${comp.id})">${comp.nombre}</button>${docBtn}
+                    <button class="link-like" onclick="editarCompetencia(${Number(comp.id)})">${escapeHtml(comp.nombre)}</button>${docBtn}
                     <div class="meta"><i class="fa-solid fa-hashtag"></i> ${codigoHtml}</div>
                     <div class="meta">${formatearFechaVisual(comp.fechaInicio)} - ${formatearFechaVisual(comp.fechaFin)}</div>
                 </div>
@@ -1316,19 +1358,20 @@ async function listarCompetencias() {
         }, 0);
         const montoFacturarComp = montoFacturarSinples + montoFacturarDetallado;
 
-        const puedeEditarComp = puedeEditar() || esSupervisor();
-        const viewBtn = `<button class="action-btn" onclick="verCompetencia(${comp.id})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>`;
-        const editActions = puedeEditarComp ? `
-            <button class="action-btn" onclick="editarCompetencia(${comp.id})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
-            <button class="action-btn delete" onclick="eliminarCompetencia(${comp.id})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
-        ` : '';
+        const puedeEditarComp = puedeEditar('editar') || puedeEditar('eliminar');
+        const viewBtn = `<button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>`;
+        const editActions = `
+            ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${Number(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+            ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${Number(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+        `;
         const editorActions = viewBtn + editActions;
 
-        const puedeEditarTotal = puedeEditar() || esSupervisor();
-        const puedeEditarMontoFacturar = puedeEditar() || esSupervisor();
+        const puedeEditarTotal = puedeEditar('editar');
+        const puedeEditarMontoFacturar = puedeEditar('editar');
 
-        const docLink = comp.documentosUrl ? `
-            <a href="${comp.documentosUrl}" target="_blank" class="action-btn" title="Ver OneDrive" style="color: var(--accent); display: inline-flex; align-items: center; gap: 6px;">
+        const docUrlSegura = urlSegura(comp.documentosUrl);
+        const docLink = docUrlSegura ? `
+            <a href="${escapeHtml(docUrlSegura)}" target="_blank" rel="noopener noreferrer" class="action-btn" title="Ver OneDrive" style="color: var(--accent); display: inline-flex; align-items: center; gap: 6px;">
                 <i class="fa-solid fa-folder-open"></i> Ver Archivos
             </a>
         ` : '';
@@ -1336,11 +1379,11 @@ async function listarCompetencias() {
         const card = document.createElement('div');
         card.className = 'data-card';
         card.dataset.compId = comp.id;
-        const codigoVisible = esAdmin() ? comp.codigo : `<span class="blur-readonly" style="display:inline-block;font-family:monospace;font-size:0.9rem;">${comp.codigo || 'SIN CÓDIGO'}</span>`;
+        const codigoVisible = esAdmin() ? escapeHtml(comp.codigo) : `<span class="blur-readonly" style="display:inline-block;font-family:monospace;font-size:0.9rem;">${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</span>`;
         
         let totalHtml;
         if (puedeEditarTotal) {
-            totalHtml = `<span class="costo-label ${costoClass}" style="color:var(--accent);font-weight:700;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${comp.id})" title="${tooltipText}">
+            totalHtml = `<span class="costo-label ${costoClass}" style="color:var(--accent);font-weight:700;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${Number(comp.id)})" title="${tooltipText}">
                 $${costoComp.toLocaleString(undefined,{minimumFractionDigits:2})}
                 ${tieneManual ? '<i class="fa-solid fa-pencil" style="font-size:0.7rem;margin-left:4px;opacity:0.7;"></i>' : '<i class="fa-regular fa-pen-to-square" style="font-size:0.65rem;margin-left:4px;opacity:0.4;"></i>'}
             </span>`;
@@ -1354,7 +1397,7 @@ async function listarCompetencias() {
         
         let montoFacturarHtml;
         if (puedeEditarMontoFacturar) {
-            montoFacturarHtml = `<span class="costo-label ${montoFacturarClass}" style="color:var(--accent);font-weight:700;cursor:pointer;white-space:nowrap;" onclick="editarMontoFacturarInplace(${comp.id})" title="${tieneMontoFacturarManual ? 'Valor editado manualmente. Haga clic para modificar o restaurar cálculo automático.' : 'Calculado automáticamente. Haga clic para editar.'}">
+            montoFacturarHtml = `<span class="costo-label ${montoFacturarClass}" style="color:var(--accent);font-weight:700;cursor:pointer;white-space:nowrap;" onclick="editarMontoFacturarInplace(${Number(comp.id)})" title="${tieneMontoFacturarManual ? 'Valor editado manualmente. Haga clic para modificar o restaurar cálculo automático.' : 'Calculado automáticamente. Haga clic para editar.'}">
                 <i class="fa-solid fa-file-invoice" style="font-size:0.85rem;margin-right:4px;"></i>${formatearMoneda(montoFacturarDisplay)}
                 ${tieneMontoFacturarManual ? '<i class="fa-solid fa-pencil" style="font-size:0.7rem;margin-left:4px;opacity:0.7;"></i>' : '<i class="fa-regular fa-pen-to-square" style="font-size:0.65rem;margin-left:4px;opacity:0.4;"></i>'}
             </span>`;
@@ -1364,15 +1407,15 @@ async function listarCompetencias() {
         
         card.innerHTML = `
             <div class="data-card-title">
-                <span>${comp.nombre}</span>
+                <span>${escapeHtml(comp.nombre)}</span>
                 ${totalHtml}
             </div>
             <div class="data-card-meta"><i class="fa-solid fa-hashtag"></i> <span style="font-family:monospace;font-weight:600;">${codigoVisible}</span></div>
-            <div class="data-card-meta"><i class="fa-solid fa-map-location-dot"></i> <span>${circNombre}</span></div>
+            <div class="data-card-meta"><i class="fa-solid fa-map-location-dot"></i> <span>${escapeHtml(circNombre)}</span></div>
             <div class="data-card-meta"><i class="fa-solid fa-calendar-day"></i> <span>${formatearFechaVisual(comp.fechaInicio)} al ${formatearFechaVisual(comp.fechaFin)}</span></div>
             <div class="data-card-meta"><i class="fa-solid fa-user-tie"></i> <span>Personal por Competencia: <strong style="color:var(--accent);">${formatearMoneda(totalPersonal)}</strong></span></div>
             <div class="data-card-meta" style="color:var(--accent);">${montoFacturarHtml}</div>
-            <div class="data-card-tags">${catNombres.map(n => `<span class="tag">${n}</span>`).join('')}</div>
+            <div class="data-card-tags">${catNombres.map(n => `<span class="tag">${escapeHtml(n)}</span>`).join('')}</div>
             <div class="data-card-actions">
                 ${docLink}
                 ${editorActions}
@@ -1454,9 +1497,9 @@ async function verCompetencia(id) {
     const montoFacturarDisplay = tieneMontoFacturarManual ? Number(comp.montoFacturarManual) : montoFacturarTotal;
     
     let montoFacturarStatCard;
-    if (puedeEditar() || esSupervisor()) {
+    if (puedeEditar('editar')) {
         montoFacturarStatCard = `
-            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarMontoFacturarInplace(${comp.id})" title="Clic para editar">
+            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarMontoFacturarInplace(${Number(comp.id)})" title="Clic para editar">
                 <div class="stat-info"><h3 style="font-size:0.85rem;">Monto a Facturar</h3>
                 <p style="font-size:1.1rem;color:var(--accent);font-weight:700;">
                     <i class="fa-solid fa-file-invoice" style="font-size:0.9rem;margin-right:4px;"></i>${formatearMoneda(montoFacturarDisplay)}
@@ -1474,9 +1517,9 @@ async function verCompetencia(id) {
 
     // Total Gastos en modal Ver (editable si tiene permisos)
     let totalGastosStatCard;
-    if (puedeEditar() || esSupervisor()) {
+    if (puedeEditar('editar')) {
         totalGastosStatCard = `
-            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${comp.id})" title="Clic para editar">
+            <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${Number(comp.id)})" title="Clic para editar">
                 <div class="stat-info"><h3 style="font-size:0.85rem;">Total Gastos</h3>
                 <p style="font-size:1.1rem;color:var(--accent);font-weight:700;">
                     <i class="fa-solid fa-dollar-sign" style="font-size:0.9rem;margin-right:4px;"></i>${formatearMoneda(costoComp)}
@@ -1493,7 +1536,7 @@ async function verCompetencia(id) {
     }
 
     document.getElementById('ver-comp-stats').innerHTML = `
-        <div class="stat-card" style="padding:1rem;"><div class="stat-info"><h3 style="font-size:0.85rem;">Código</h3><p style="font-size:1.1rem;font-family:monospace;">${comp.codigo || 'SIN CÓDIGO'}</p></div><div class="stat-icon"><i class="fa-solid fa-hashtag"></i></div></div>
+        <div class="stat-card" style="padding:1rem;"><div class="stat-info"><h3 style="font-size:0.85rem;">Código</h3><p style="font-size:1.1rem;font-family:monospace;">${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</p></div><div class="stat-icon"><i class="fa-solid fa-hashtag"></i></div></div>
         ${totalGastosStatCard}
         <div class="stat-card" style="padding:1rem;"><div class="stat-info"><h3 style="font-size:0.85rem;">Gastos Personal</h3><p style="font-size:1.1rem;color:var(--accent);font-weight:700;"><i class="fa-solid fa-user-tie" style="font-size:0.9rem;margin-right:4px;"></i>${formatearMoneda(totalPersonal)}</p></div><div class="stat-icon"><i class="fa-solid fa-user-tie"></i></div></div>
         ${montoFacturarStatCard}
@@ -1506,11 +1549,12 @@ async function verCompetencia(id) {
          <div><strong>Total manual:</strong> <span style="color:var(--accent);">${formatearMoneda(Number(comp.gastoTotal))}</span></div>` : 
         `<div><strong>Total:</strong> ${formatearMoneda(costoAutoCalc)} <span style="color:var(--text-secondary);font-size:0.85rem;">(calculado automáticamente)</span></div>`;
 
-    const docLink = comp.documentosUrl ? `<a href="${comp.documentosUrl}" target="_blank" style="color:var(--accent);"><i class="fa-solid fa-folder-open"></i> Ver documentos</a>` : '<span style="color:var(--text-secondary);">No hay documentos</span>';
+    const docUrlSegura = urlSegura(comp.documentosUrl);
+    const docLink = docUrlSegura ? `<a href="${escapeHtml(docUrlSegura)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);"><i class="fa-solid fa-folder-open"></i> Ver documentos</a>` : '<span style="color:var(--text-secondary);">No hay documentos</span>';
 
     document.getElementById('ver-comp-info').innerHTML = `
-        <div><strong>Autódromo:</strong> ${circNombre}</div>
-        <div><strong>Código:</strong> <span style="font-family:monospace;">${comp.codigo || 'SIN CÓDIGO'}</span></div>
+        <div><strong>Autódromo:</strong> ${escapeHtml(circNombre)}</div>
+        <div><strong>Código:</strong> <span style="font-family:monospace;">${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</span></div>
         <div><strong>Fecha inicio:</strong> ${formatearFechaVisual(comp.fechaInicio)}</div>
         <div><strong>Fecha fin:</strong> ${formatearFechaVisual(comp.fechaFin)}</div>
         ${calcInfo}
@@ -1537,7 +1581,7 @@ async function verCompetencia(id) {
 }
 
 async function openModalCompetencia() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     await actualizarSelectoresFormularios();
     document.getElementById('form-competencia').reset();
     document.getElementById('competencia-id').value = '';
@@ -1557,7 +1601,7 @@ async function openModalCompetencia() {
 }
 
 async function editarCompetencia(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const comp = await obtenerPorId('competencias', id);
     if (!comp) return;
     // Cargar los selectores con las listas más recientes de categorías activas y staff activo
@@ -1593,8 +1637,8 @@ async function editarCompetencia(id) {
 
 async function guardarCompetenciaForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
     const id = document.getElementById('competencia-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const categoriasCheckboxes = document.querySelectorAll('#competencia-categorias-checkboxes input:checked');
     const categoriasIds = Array.from(categoriasCheckboxes).map(cb => Number(cb.value));
     if (categoriasIds.length === 0) { mostrarToast('Seleccioná al menos una categoría.', 'error'); return; }
@@ -1639,16 +1683,36 @@ async function guardarCompetenciaForm(e) {
 }
 
 async function eliminarCompetencia(id) {
-    if (!puedeEditar()) return;
-    if (!confirm('¿Eliminar esta competencia y sus gastos asociados?')) return;
-    await eliminar('competencias', id);
-    const gastos = await getTodos('gastos');
-    for (const g of gastos) {
-        if (Number(g.competenciaId) === Number(id)) await eliminar('gastos', g.id);
+    if (!puedeEditar('eliminar')) return;
+    try {
+        // Integridad referencial: las rendiciones son registros financieros, por
+        // eso bloquean el borrado en lugar de eliminarse en cascada.
+        const rendiciones = (await getTodos('rendiciones'))
+            .filter(r => String(r.competenciaId) === String(id));
+        if (rendiciones.length > 0) {
+            mostrarToast(`No se puede eliminar: tiene ${rendiciones.length} rendición(es) asociada(s). Eliminalas primero.`, 'error');
+            return;
+        }
+        const gastos = (await getTodos('gastos')).filter(g => String(g.competenciaId) === String(id));
+        const personal = (await getTodos('personalCompetencia')).filter(p => String(p.competenciaId) === String(id));
+        const designaciones = (await getTodos('designacionesPersonal')).filter(d => String(d.competenciaId) === String(id));
+        const mensaje = `¿Eliminar esta competencia?\nSe eliminarán también: ${gastos.length} gasto(s), ${personal.length} registro(s) de personal asignado y ${designaciones.length} designación(es).`;
+        if (!confirm(mensaje)) return;
+
+        // Orden seguro: primero los dependientes; el padre se borra solo si todo lo anterior tuvo éxito
+        // (cualquier fallo lanza y salta al catch sin tocar la competencia).
+        for (const g of gastos) await eliminar('gastos', g.id);
+        for (const p of personal) await eliminar('personalCompetencia', p.id);
+        for (const d of designaciones) await eliminar('designacionesPersonal', d.id);
+        await limpiarCompetenciaDeStaff(id);
+        await eliminar('competencias', id);
+        dashboardDirty = true;
+        listarCompetencias();
+    } catch (error) {
+        console.error('Error al eliminar la competencia:', error);
+        mostrarToast('Error al eliminar la competencia: ' + (error && error.message ? error.message : error), 'error');
+        listarCompetencias();
     }
-    await limpiarCompetenciaDeStaff(id);
-    dashboardDirty = true;
-    listarCompetencias();
 }
 
 async function limpiarCompetenciaDeStaff(competenciaId) {
@@ -1663,7 +1727,7 @@ async function limpiarCompetenciaDeStaff(competenciaId) {
 
 // ==================== EDICIÓN INLINE DEL MONTO A FACTURAR ====================
 async function editarMontoFacturarInplace(compId) {
-    if (!puedeEditar() && !esSupervisor()) return;
+    if (!puedeEditar('editar')) return;
     
     const comp = await obtenerPorId('competencias', compId);
     if (!comp) return;
@@ -1714,7 +1778,7 @@ async function editarMontoFacturarInplace(compId) {
 
 // ==================== EDICIÓN INLINE DEL TOTAL DE COMPETENCIA ====================
 async function editarTotalCompetenciaInplace(compId) {
-    if (!puedeEditar() && !esSupervisor()) return;
+    if (!puedeEditar('editar')) return;
 
     const comp = await obtenerPorId('competencias', compId);
     if (!comp) return;
@@ -1841,7 +1905,7 @@ async function listarGastos() {
     }).sort((a, b) => new Date(b.fechaInicio) - new Date(a.fechaInicio));
 
     if (competenciasFiltradas.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="${puedeEditar() ? 8 : 7}" style="text-align:center;color:var(--text-secondary);">No se encontraron competencias.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${puedeEditar('editar') || puedeEditar('eliminar') ? 8 : 7}" style="text-align:center;color:var(--text-secondary);">No se encontraron competencias.</td></tr>`;
         return;
     }
 
@@ -1863,15 +1927,15 @@ async function listarGastos() {
         }, 0);
         const montoFacturarTotal = montoFacturarSinples + montoFacturarDetallado;
 
-        const acciones = puedeEditar() ? `
+        const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verCompetencia(${comp.id})" title="Ver"><i class="fa-solid fa-eye"></i></button>
-                <button class="action-btn" onclick="editarGastoRapido(${comp.id})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button class="action-btn delete" onclick="eliminarCompetencia(${comp.id})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
+                <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarGastoRapido(${Number(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${Number(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verCompetencia(${comp.id})" title="Ver"><i class="fa-solid fa-eye"></i></button>
+                <button class="action-btn" onclick="verCompetencia(${Number(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
             </td>
         `;
 
@@ -1897,14 +1961,14 @@ async function listarGastos() {
 // Abre el formulario de gastos simples desde la vista Control de Gastos.
 // El botón del HTML mantiene este nombre como punto de entrada público.
 async function openModalGasto() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
 
     const form = document.getElementById('form-gasto');
     if (form) form.reset();
 
     document.getElementById('gasto-id').value = '';
     document.getElementById('gasto-modal-title').textContent = 'Cargar Gasto';
-    document.getElementById('gasto-fecha').value = new Date().toISOString().split('T')[0];
+    document.getElementById('gasto-fecha').value = fechaLocalISO();
 
     await actualizarSelectoresFormularios();
 
@@ -1990,7 +2054,7 @@ async function cerrarModalGastoExtraordinario() {
 
 // Guarda un nuevo Gasto Extraordinario vinculado a la competencia seleccionada
 async function guardarGastoExtraordinarioNuevo() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
 
     const modal = document.getElementById('modal-agregar-gasto-extraordinario');
     const compId = modal.dataset.compId;
@@ -2016,7 +2080,7 @@ async function guardarGastoExtraordinarioNuevo() {
         concepto: concepto,
         monto: monto,
         montoFacturar: monto,
-        fecha: new Date().toISOString().split('T')[0],
+        fecha: fechaLocalISO(),
         observaciones: detalle || 'Gasto extraordinario'
     };
 
@@ -2035,8 +2099,8 @@ async function guardarGastoExtraordinarioNuevo() {
 
 async function guardarGastoForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
     const id = document.getElementById('gasto-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const monto = Number(document.getElementById('gasto-monto').value);
     const categoriaSel = document.getElementById('gasto-categoria');
     const categoriaId = categoriaSel && categoriaSel.value ? categoriaSel.value : 'general';
@@ -2066,7 +2130,7 @@ function cerrarResumenCompetencia() {
 // Abre el modal independiente para editar el Gasto Extraordinario y el Monto a Facturar
 // de una competencia seleccionada en la tabla 'Control de Gastos'.
 async function editarGastoRapido(compId) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
 
     const comp = await obtenerPorId('competencias', compId);
     if (!comp) return;
@@ -2111,7 +2175,7 @@ async function editarGastoRapido(compId) {
 
 // Guarda los cambios del modal de edición rápida
 async function guardarEdicionGastoRapido() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
 
     const modal = document.getElementById('modal-editar-gasto-rapido');
     const compId = modal.dataset.compId;
@@ -2165,7 +2229,7 @@ async function guardarEdicionGastoRapido() {
                 concepto: 'Gasto Extraordinario',
                 monto: nuevoMonto,
                 montoFacturar: nuevoMonto,
-                fecha: new Date().toISOString().split('T')[0],
+                fecha: fechaLocalISO(),
                 observaciones: 'Gasto extraordinario'
             };
             await guardar('gastos', nuevoGasto);
@@ -2212,15 +2276,15 @@ async function listarStaff() {
     ));
 
     if (filtrado.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="${puedeEditar() ? 9 : 8}" style="text-align:center;color:var(--text-secondary);">No hay personal registrado.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${puedeEditar('editar') || puedeEditar('eliminar') ? 9 : 8}" style="text-align:center;color:var(--text-secondary);">No hay personal registrado.</td></tr>`;
         return;
     }
 
     filtrado.forEach(s => {
-        const acciones = puedeEditar() ? `
+        const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                <button class="action-btn" onclick="editarStaff(${s.id})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button class="action-btn delete" onclick="eliminarStaff(${s.id})"><i class="fa-solid fa-trash"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarStaff(${Number(s.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarStaff(${Number(s.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         const tr = document.createElement('tr');
@@ -2240,7 +2304,7 @@ async function listarStaff() {
 }
 
 async function openModalStaff() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     await actualizarSelectoresFormularios();
     document.getElementById('form-staff').reset();
     document.getElementById('staff-id').value = '';
@@ -2254,7 +2318,7 @@ async function openModalStaff() {
 }
 
 async function editarStaff(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const s = await obtenerPorId('staff', id);
     if (!s) return;
     await actualizarSelectoresFormularios();
@@ -2274,8 +2338,8 @@ async function editarStaff(id) {
 
 async function guardarStaffForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
     const id = document.getElementById('staff-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const s = {
         nombre: document.getElementById('staff-nombre').value,
         apellido: document.getElementById('staff-apellido').value,
@@ -2296,7 +2360,7 @@ async function guardarStaffForm(e) {
 }
 
 async function eliminarStaff(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     // Modal de confirmación propio de la app (hereda el CSS y la paleta del
     // sistema) en lugar del confirm() nativo del navegador.
     // Nombre legible de la persona para que la alerta no sea genérica
@@ -2310,14 +2374,33 @@ async function eliminarStaff(id) {
     // mostrarConfirmacion() asigna el mensaje con textContent, por lo que el
     // nombre ya queda a salvo de inyección: no debe escaparse aquí o se
     // mostrarían entidades literales (ej. "A&amp;B").
+    let designaciones = [];
+    try {
+        designaciones = (await getTodos('designacionesPersonal'))
+            .filter(d => String(d.staffId) === String(id));
+    } catch (error) {
+        console.error('Error al leer las designaciones del personal:', error);
+        mostrarToast('No se pudieron leer las designaciones: ' + (error && error.message ? error.message : error), 'error');
+        return;
+    }
+    const avisoDesignaciones = designaciones.length > 0
+        ? ` Tiene ${designaciones.length} designación(es) que también se eliminarán.`
+        : '';
     const confirmado = await mostrarConfirmacion(
         'Eliminar personal',
-        `¿Eliminar a ${nombreStaff}? Se quitará también de las competencias en las que esté asignado. Esta acción no se puede deshacer.`,
+        `¿Eliminar a ${nombreStaff}? Se quitará también de las competencias en las que esté asignado.${avisoDesignaciones} Esta acción no se puede deshacer.`,
         'warning'
     );
     if (!confirmado) return;
-    await eliminar('staff', id);
-    await quitarStaffDeCompetencias(id);
+    try {
+        // Orden seguro: dependientes primero; el padre solo si todo lo anterior tuvo éxito.
+        for (const d of designaciones) await eliminar('designacionesPersonal', d.id);
+        await quitarStaffDeCompetencias(id);
+        await eliminar('staff', id);
+    } catch (error) {
+        console.error('Error al eliminar el personal:', error);
+        mostrarToast('Error al eliminar el personal: ' + (error && error.message ? error.message : error), 'error');
+    }
     listarStaff();
 }
 
@@ -2364,7 +2447,7 @@ async function listarEstadisticasPersonal() {
         competencias.sort((a, b) => new Date(b.fechaInicio) - new Date(a.fechaInicio));
         competencias.forEach(c => {
             const label = c.codigo ? `${c.codigo} - ${c.nombre}` : c.nombre;
-            selComp.innerHTML += `<option value="${c.id}">${escapeHtml(label)}</option>`;
+            selComp.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(label)}</option>`;
         });
         selComp.value = savedComp;
     }
@@ -2468,7 +2551,7 @@ async function listarEstadisticasPersonal() {
                 </div>
             </td>
             <td style="text-align:center;">
-                <button type="button" class="action-btn stats-eye-btn" onclick='verDetalleAsistencia(${item.persona.id}, ${JSON.stringify(item.competenciasAsistidas.map(c => ({ codigo: c.codigo || '', nombre: c.nombre })))})' title="Ver carreras asistidas" style="cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;">
+                <button type="button" class="action-btn stats-eye-btn" data-competencias="${escapeHtml(JSON.stringify(item.competenciasAsistidas.map(c => ({ codigo: c.codigo || '', nombre: c.nombre }))))}" onclick="verDetalleAsistencia(${Number(item.persona.id)}, JSON.parse(this.dataset.competencias))" title="Ver carreras asistidas" style="cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;">
                     <i class="fa-solid fa-eye"></i>
                 </button>
             </td>
@@ -2841,7 +2924,7 @@ async function guardarPilotoOEdicion(e) {
 
 async function guardarPilotoForm(e) {
     if (e) e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const nombre = (document.getElementById('piloto-nombre')?.value || '').trim().toUpperCase();
     const apellido = (document.getElementById('piloto-apellido')?.value || '').trim().toUpperCase();
     const dni = String(document.getElementById('piloto-dni')?.value || '').replace(/\D/g, '');
@@ -2981,44 +3064,8 @@ function deduplicarPilotos(pilotosLista) {
     return unicos.length === pilotosLista.length ? pilotosLista : unicos;
 }
 
-/**
- * Limpia IndexedDB y elimina los documentos actuales de Firestore al reemplazar el padrón.
- */
-async function eliminarTodosPilotos() {
-    const locales = await getTodos('pilotos', { soloLocal: true });
-    if (locales.length > 0) {
-        const dbLocal = await openDB();
-        const tx = abrirTransaccionDefensiva(dbLocal, 'pilotos', 'readwrite');
-        if (!tx) throw new Error("El store local 'pilotos' no está disponible.");
-        tx.objectStore('pilotos').clear();
-        await new Promise((resolve, reject) => {
-            tx.oncomplete = resolve;
-            tx.onerror = () => reject(tx.error || new Error('Error al limpiar IndexedDB.'));
-            tx.onabort = () => reject(tx.error || new Error('Limpieza de IndexedDB cancelada.'));
-        });
-    }
-    invalidarCache('pilotos');
-
-    const rt = typeof window !== 'undefined' ? window.__CDA_FIREBASE_RUNTIME__ : null;
-    if (!rt || !rt.useFirebase || !rt.dbFirebase || !(rt.auth && rt.auth.currentUser)) return false;
-    if (typeof rt.getDocs !== 'function' || typeof rt.collection !== 'function' ||
-        typeof rt.writeBatch !== 'function' || typeof rt.doc !== 'function') {
-        throw new Error('El runtime de Firestore no ofrece las operaciones necesarias para limpiar pilotos.');
-    }
-
-    const snapshot = await rt.getDocs(rt.collection(rt.dbFirebase, 'pilotos'));
-    const referencias = [];
-    snapshot.forEach((docSnap) => {
-        referencias.push(rt.doc(rt.dbFirebase, 'pilotos', docSnap.id));
-    });
-    for (let i = 0; i < referencias.length; i += 500) {
-        const batch = rt.writeBatch(rt.dbFirebase);
-        referencias.slice(i, i + 500).forEach((referencia) => batch.delete(referencia));
-        await batch.commit();
-    }
-    console.info(`[pilotos] Limpieza total: ${referencias.length} documento(s) eliminados de Firestore.`);
-    return true;
-}
+// (eliminarTodosPilotos se retiró: el reemplazo del padrón ahora sube primero a la nube y
+// recién después reemplaza el IDB local; ver importarPadronLotes.)
 
 async function listarPilotos() {
     try {
@@ -3096,9 +3143,9 @@ async function listarPilotos() {
 function renderPilotoPagina() {
     const tbody = document.getElementById('pilotos-table-body');
     if (!tbody) return;
-    const esAdmin = currentUser && currentUser.rol === 'admin';
-    const puedeEditarVista = puedeEditar();
-    const cols = puedeEditarVista ? 7 : 6;
+    const puedeEditarVista = puedeEditar('editar');
+    const puedeEliminarVista = puedeEditar('eliminar');
+    const cols = puedeEditarVista || puedeEliminarVista ? 7 : 6;
     const corte = pilotosCache.slice((paginaActual - 1) * registrosPorPagina, paginaActual * registrosPorPagina);
 
     if (corte.length === 0) {
@@ -3116,12 +3163,10 @@ function renderPilotoPagina() {
         const catTxt = escapeHtml(p.categoria || '-');
         const importeTxt = formatearImporteARS(p.importe);
 
-        // Botón Editar: solo Admin
-        const btnEditar = esAdmin
+        const btnEditar = puedeEditarVista
             ? `<button class="action-btn" onclick="editarPiloto('${idTxt}')" title="Editar piloto"><i class="fa-solid fa-pen-to-square"></i></button>`
             : '';
-        // Botón Eliminar: solo si puedeEditar (admin o editor)
-        const btnEliminar = puedeEditarVista
+        const btnEliminar = puedeEliminarVista
             ? `<button class="action-btn delete" onclick="eliminarPiloto('${idTxt}')" title="Eliminar piloto"><i class="fa-solid fa-trash"></i></button>`
             : '';
         const accionesHtml = btnEditar || btnEliminar
@@ -3174,17 +3219,32 @@ function pilotoBuscarDebounced() {
 
 /** Baja de piloto (local + Firestore, vía persistencia genérica). */
 async function eliminarPiloto(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     const clave = String(id || '');
     if (!clave) return;
     let nombrePiloto = 'este piloto';
+    let dniPiloto = clave;
     try {
         const piloto = await obtenerPorId('pilotos', clave);
         if (piloto) {
+            dniPiloto = String(piloto.dni || piloto.documento || clave);
             const completo = `${piloto.nombre || ''} ${piloto.apellido || ''}`.trim();
             if (completo) nombrePiloto = completo;
         }
     } catch (e) { /* nombre genérico */ }
+    // Integridad referencial: no se borra un piloto con inscripciones activas (no canceladas).
+    // Un error de lectura aborta (no se borra a ciegas).
+    try {
+        const inscActivas = (await getTodos('inscripciones'))
+            .filter(i => String(i.pilotoDni) === dniPiloto && i.estadoInscripcion !== 'cancelada');
+        if (inscActivas.length > 0) {
+            mostrarToast(`No se puede eliminar: el piloto tiene ${inscActivas.length} inscripción(es) activa(s). Cancelalas primero.`, 'error');
+            return;
+        }
+    } catch (e) {
+        mostrarToast('No se pudieron verificar las inscripciones del piloto: ' + (e && e.message ? e.message : e), 'error');
+        return;
+    }
     const confirmado = await mostrarConfirmacion(
         'Eliminar piloto',
         `¿Eliminar a ${nombrePiloto}? Esta acción no se puede deshacer.`,
@@ -3197,7 +3257,7 @@ async function eliminarPiloto(id) {
 
 /** Abre modal de edición de piloto (solo Admin). */
 async function editarPiloto(id) {
-    if (!esAdminUsuario()) return;
+    if (!puedeEditar('editar')) return;
     const piloto = await obtenerPorId('pilotos', id);
     if (!piloto) {
         mostrarToast('No se encontró el piloto.', 'error');
@@ -3225,7 +3285,7 @@ async function editarPiloto(id) {
 
 /** Guarda cambios de edición de piloto (solo Admin). */
 async function guardarEdicionPiloto(id) {
-    if (!esAdminUsuario()) return;
+    if (!puedeEditar('editar')) return;
     const nombre = (document.getElementById('piloto-nombre')?.value || '').trim().toUpperCase();
     const apellido = (document.getElementById('piloto-apellido')?.value || '').trim().toUpperCase();
     const dni = String(document.getElementById('piloto-dni')?.value || '').replace(/\D/g, '');
@@ -3669,10 +3729,12 @@ function mostrarEvidenciasActc(piloto, categoriaDetectada, resultado, sufijoCach
         for (const item of organic) {
             const titulo = escapeHtml(String(item && item.title   ? item.title   : '(sin título)'));
             const snip   = escapeHtml(String(item && item.snippet ? item.snippet : ''));
-            const link   = escapeHtml(String(item && item.link    ? item.link    : ''));
+            const linkSeguro = urlSegura(item && item.link ? item.link : '');
             snippetsHtml +=
                 `<li class="auditoria-snippet-item">` +
-                `<a class="auditoria-snippet-link" href="${link}" target="_blank" rel="noopener noreferrer">${titulo}</a>` +
+                (linkSeguro
+                    ? `<a class="auditoria-snippet-link" href="${escapeHtml(linkSeguro)}" target="_blank" rel="noopener noreferrer">${titulo}</a>`
+                    : `<span class="auditoria-snippet-link">${titulo}</span>`) +
                 (snip ? `<p class="auditoria-snippet-texto">${snip}</p>` : '') +
                 `</li>`;
         }
@@ -3889,14 +3951,20 @@ async function escribirAuditoriaCache(dni, resultado) {
  *   "<nombre>" AND ("Turismo Carretera" OR "TC Pista" OR "TC Pick Up" OR "ACTC") AND "<año>"
  */
 async function consultarSerperActc(nombrePiloto) {
-    // 1) Recuperación de la key: nube primero (Firebase, documento
-    //    `configuracionGlobal/1`), accesible desde cualquier navegador con
-    //    sesión; espejo `localStorage['serper_api_key']` como respaldo offline.
+    // 1) Recuperación de la key: nube primero (documento `secretosGlobal/serper`,
+    //    solo admin/editor/supervisor); luego el campo heredado de
+    //    `configuracionGlobal` (instalaciones aún sin migrar) y por último el
+    //    espejo `localStorage['serper_api_key']` como respaldo offline.
     let apiKeyRecuperada = '';
     try {
-        const cfg = await cargarConfiguracionGlobal();
-        apiKeyRecuperada = String(cfg && cfg.serperApiKey ? cfg.serperApiKey : '').trim();
-    } catch (e) { /* Firestore no disponible: se continúa con el espejo local */ }
+        apiKeyRecuperada = await cargarSerperApiKey();
+    } catch (e) { /* Firestore no disponible: se continúa con el heredado/espejo */ }
+    if (!apiKeyRecuperada) {
+        try {
+            const cfg = await cargarConfiguracionGlobal();
+            apiKeyRecuperada = String(cfg && cfg.serperApiKey ? cfg.serperApiKey : '').trim();
+        } catch (e) { /* Firestore no disponible: se continúa con el espejo local */ }
+    }
     if (!apiKeyRecuperada) {
         try {
             apiKeyRecuperada = String(localStorage.getItem('serper_api_key') || '').trim();
@@ -3959,7 +4027,7 @@ async function autoSancionarActc(piloto, categoriaDetectada) {
     const anio = anioAuditoriaActc();
     const nombreCompleto = `${piloto.nombre || ''} ${piloto.apellido || ''}`
         .replace(/\s+/g, ' ').trim();
-    const hoy = new Date().toISOString().slice(0, 10);
+    const hoy = fechaLocalISO();
 
     const registro = {
         id: Number(piloto.dni),                       // DNI como ID: sin duplicados
@@ -4136,7 +4204,7 @@ async function auditarPiloto() {
 // exigir que el admin suba el archivo a mano.
 /** Dispara el selector de archivo oculto del padrón. */
 function dispararImportarPadron() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('piloto-import-file')?.click();
 }
 
@@ -4292,7 +4360,12 @@ function parsearFilaPadron(celdas) {
 
 /** Lee el archivo del padrón (FileReader UTF-8) y lo importa por lotes. */
 async function importarPadronPilotos(event) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
+    // Importar REEMPLAZA todo el padrón local: además de 'crear' se exige 'editar'.
+    if (!puedeEditar('editar', 'listado-pilotos')) {
+        mostrarToast('No tenés permiso para importar el padrón: reemplaza los pilotos existentes y requiere el permiso "editar".', 'error');
+        return;
+    }
     const input = (event && event.target) || document.getElementById('piloto-import-file');
     const archivo = input && input.files ? input.files[0] : null;
     if (!archivo) return;
@@ -4316,6 +4389,7 @@ async function importarPadronPilotos(event) {
                 lector.onerror = () => reject(lector.error || new Error('No se pudo leer el archivo.'));
                 lector.readAsArrayBuffer(archivo);
             });
+            await cargarXLSX(); // si falla, conFeedbackDeImportacion muestra el toast de error
             const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
             registros = extraerRegistrosPadronXLSX(workbook);
         } else {
@@ -4372,12 +4446,7 @@ async function importarPadronLotes(registros, btn) {
     }
     if (nuevosPilotos.length === 0) return false;
 
-    invalidarCache('pilotos');
-    const nubeLimpia = await eliminarTodosPilotos();
-    const dbLocal = await openDB();
-    const tx = abrirTransaccionDefensiva(dbLocal, 'pilotos', 'readwrite');
-    if (!tx) throw new Error("El store local 'pilotos' no está disponible.");
-    const storeLocal = tx.objectStore('pilotos');
+    // (a) Padrón nuevo completo y validado EN MEMORIA (ids asignados) antes de tocar nada.
     for (const item of nuevosPilotos) {
         if (!item.id) {
             if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -4386,43 +4455,46 @@ async function importarPadronLotes(registros, btn) {
                 item.id = 'piloto_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10);
             }
         }
-        storeLocal.put(item);
     }
-    await new Promise((resolve, reject) => {
+
+    // (b) Con Firebase + sesión: subir primero el reemplazo completo; si falla, abortar
+    // sin haber modificado ni la nube ni el local.
+    const rt = typeof window !== 'undefined' ? window.__CDA_FIREBASE_RUNTIME__ : null;
+    const hayNube = !!(rt && rt.useFirebase && rt.dbFirebase && rt.auth && rt.auth.currentUser);
+    if (hayNube) {
+        const persistencia = window.__CDA_MODULES__?.persistencia;
+        if (!persistencia || typeof persistencia.sincronizarPilotosConFirestore !== 'function') {
+            throw new Error('No está disponible la sincronización de pilotos; no se modificó nada.');
+        }
+        if (btn) btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Subiendo padrón...';
+        let subido;
+        try {
+            subido = await persistencia.sincronizarPilotosConFirestore(nuevosPilotos);
+        } catch (err) {
+            throw new Error('No se pudo subir el padrón a la nube; no se modificó nada (' + (err && err.message ? err.message : err) + ').');
+        }
+        if (subido !== true) {
+            throw new Error('No se pudo subir el padrón a la nube; no se modificó nada.');
+        }
+    }
+
+    // Reemplazo local ATÓMICO (clear + put en una sola transacción).
+    const dbLocal = await openDB();
+    const tx = abrirTransaccionDefensiva(dbLocal, 'pilotos', 'readwrite');
+    if (!tx) throw new Error("El store local 'pilotos' no está disponible.");
+    const finTx = new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error || new Error('Error al guardar el padrón en local.'));
+        tx.onerror = () => { /* el abort posterior rechaza con el error real */ };
         tx.onabort = () => reject(tx.error || new Error('Importación local cancelada.'));
     });
+    const storeLocal = tx.objectStore('pilotos');
+    storeLocal.clear();
+    for (const item of nuevosPilotos) storeLocal.put(item);
+    await finTx;
+    invalidarCache('pilotos');
 
-    const rt = typeof window !== 'undefined' ? window.__CDA_FIREBASE_RUNTIME__ : null;
-    if (!nubeLimpia || !rt || !rt.useFirebase || !rt.dbFirebase ||
-        !(rt.auth && rt.auth.currentUser)) return false;
-    if (typeof rt.writeBatch !== 'function' || typeof rt.doc !== 'function') {
-        throw new Error('El runtime de Firestore no ofrece las operaciones necesarias para guardar pilotos.');
-    }
-
-    if (btn) btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Subiendo padrón...';
-    const lotes = [];
-    for (let i = 0; i < nuevosPilotos.length; i += 200) {
-        lotes.push({
-            id: `lote_${i / 200}`,
-            data: {
-                items: nuevosPilotos.slice(i, i + 200),
-                total: Math.min(200, nuevosPilotos.length - i),
-                updatedAt: Date.now()
-            }
-        });
-    }
-    for (let i = 0; i < lotes.length; i += 500) {
-        const batch = rt.writeBatch(rt.dbFirebase);
-        lotes.slice(i, i + 500).forEach((lote) => {
-            batch.set(rt.doc(rt.dbFirebase, 'pilotos', lote.id), lote.data);
-        });
-        await batch.commit();
-        if (btn) btn.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin"></i> Subiendo ${Math.min(i + 500, lotes.length)}/${lotes.length} lotes...`;
-        await new Promise(resolve => setTimeout(resolve, 0));
-    }
-    return true;
+    // (c) Sin Firebase/sesión: el reemplazo fue solo local (el llamador lo informa).
+    return hayNube;
 }
 // Planilla de sanciones a pilotos con documentación adjunta vía ENLACE EXTERNO.
 // Persistencia: los registros viven en el store 'penalidades' (DB_VERSION 13) y
@@ -4659,7 +4731,7 @@ async function eliminarTipoSancion(id, label) {
 /** Guarda la penalidad + sus PDFs y refresca el listado. */
 async function guardarPenalidadForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
 
     const nombre = document.getElementById('penalidad-nombre').value.trim();
     const apellido = document.getElementById('penalidad-apellido').value.trim();
@@ -4750,8 +4822,9 @@ async function listarPenalidades() {
         const piloto = `${escapeHtml(p.nombre || '')} ${escapeHtml(p.apellido || '')}`.trim();
 
         // "Ver Archivos": enlace externo (mismo patrón que Autorizaciones).
-        const enlaceHtml = p.enlaceArchivo
-            ? `<a href="${escapeHtml(p.enlaceArchivo)}" target="_blank" rel="noopener noreferrer" class="action-btn" title="Ver archivos" style="color:var(--accent);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;"><i class="fa-solid fa-folder-open"></i> Ver Archivos</a>`
+        const enlaceSeguro = urlSegura(p.enlaceArchivo);
+        const enlaceHtml = enlaceSeguro
+            ? `<a href="${escapeHtml(enlaceSeguro)}" target="_blank" rel="noopener noreferrer" class="action-btn" title="Ver archivos" style="color:var(--accent);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;"><i class="fa-solid fa-folder-open"></i> Ver Archivos</a>`
             : '';
 
         // PDFs heredados (cargados antes del cambio a enlace): siguen abriéndose.
@@ -4790,7 +4863,7 @@ function abrirPdfPenalidad(id, indice) {
 
 /** Elimina una penalidad y sus PDFs, con el modal de confirmación de la app. */
 async function eliminarPenalidad(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     const penalidad = await obtenerPorId('penalidades', id);
     const etiqueta = penalidad
         ? `${penalidad.nombre || ''} ${penalidad.apellido || ''}`.trim()
@@ -4818,7 +4891,7 @@ async function eliminarPenalidad(id) {
  * documentación, o corregir cualquier campo). Precarga el registro seleccionado.
  */
 async function editarPenalidad(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const p = await obtenerPorId('penalidades', Number(id));
     if (!p) { mostrarToast('La penalidad seleccionada no existe.', 'error'); return; }
 
@@ -4851,7 +4924,7 @@ async function editarPenalidad(id) {
  * id original; solo sobrescribe los datos editados (incluido el enlace).
  */
 async function guardarEdicionPenalidad() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const modal = document.getElementById('modal-editar-penalidad');
     const id = Number(modal.dataset.penalidadId);
     if (!id) { mostrarToast('No se pudo identificar la penalidad a editar.', 'error'); return; }
@@ -4953,7 +5026,7 @@ async function poblarCategoriasAutorizacion() {
 /** Guarda la autorización (alta manual) y refresca el listado. */
 async function guardarAutorizacionForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
 
     const nombre = document.getElementById('autorizacion-nombre').value.trim();
     const apellido = document.getElementById('autorizacion-apellido').value.trim();
@@ -5039,8 +5112,9 @@ function renderAutorizacionesPagina() {
     const fragment = document.createDocumentFragment();
     corte.forEach(a => {
         const piloto = `${escapeHtml(a.nombre || '')} ${escapeHtml(a.apellido || '')}`.trim();
-        const enlace = a.enlaceArchivo
-            ? `<a href="${escapeHtml(a.enlaceArchivo)}" target="_blank" rel="noopener noreferrer" class="action-btn" title="Ver archivos" style="color:var(--accent);display:inline-flex;align-items:center;gap:6px;"><i class="fa-solid fa-folder-open"></i> Ver Archivos</a>`
+        const enlaceSeguroAut = urlSegura(a.enlaceArchivo);
+        const enlace = enlaceSeguroAut
+            ? `<a href="${escapeHtml(enlaceSeguroAut)}" target="_blank" rel="noopener noreferrer" class="action-btn" title="Ver archivos" style="color:var(--accent);display:inline-flex;align-items:center;gap:6px;"><i class="fa-solid fa-folder-open"></i> Ver Archivos</a>`
             : '<span style="color:var(--text-secondary);">—</span>';
 
         const tr = document.createElement('tr');
@@ -5091,9 +5165,55 @@ function autorizacionBuscarDebounced() {
     }, 300);
 }
 
+/** Carga SheetJS (XLSX) bajo demanda, con SRI. Promesa memoizada: un solo <script> aunque se llame varias veces. */
+const XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+const XLSX_INTEGRITY = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
+let xlsxPromesa = null;
+function cargarXLSX() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    if (xlsxPromesa) return xlsxPromesa;
+    xlsxPromesa = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = XLSX_URL;
+        s.integrity = XLSX_INTEGRITY;
+        s.crossOrigin = 'anonymous';
+        s.onload = () => window.XLSX
+            ? resolve(window.XLSX)
+            : (xlsxPromesa = null, s.remove(), reject(new Error('La librería de Excel se descargó pero no se inicializó.')));
+        s.onerror = () => {
+            xlsxPromesa = null; // permite reintentar
+            s.remove();
+            reject(new Error('No se pudo cargar la librería de Excel (sin conexión o bloqueada). Reintentá.'));
+        };
+        document.head.appendChild(s);
+    });
+    return xlsxPromesa;
+}
+window.cargarXLSX = cargarXLSX;
+
+/** Debounce genérico: ejecuta fn solo cuando pasaron `ms` ms sin nuevas llamadas. */
+function debounce(fn, ms = 300) {
+    let timer = null;
+    return function (...args) {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => { timer = null; fn.apply(this, args); }, ms);
+    };
+}
+
+// Wrappers globales para los oninput de los buscadores (evitan re-renderizar en cada tecla).
+// Los filtros por select/fecha (onchange) siguen llamando directo a listar*().
+window.gastosBuscarDebounced = debounce(() => listarGastos());
+window.rendicionesBuscarDebounced = debounce(() => listarRendiciones());
+window.articulosBuscarDebounced = debounce(() => listarArticulos());
+window.movimientosBuscarDebounced = debounce(() => listarMovimientosInventario());
+window.entregasBuscarDebounced = debounce(() => listarEntregas());
+window.staffBuscarDebounced = debounce(() => listarStaff());
+window.penalidadesBuscarDebounced = debounce(() => listarPenalidades());
+window.inscripcionesBuscarDebounced = debounce(() => listarInscripciones());
+
 /** Elimina una autorización, con el modal de confirmación de la app. */
 async function eliminarAutorizacion(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     const autorizacion = await obtenerPorId('autorizaciones', id);
     const etiqueta = autorizacion
         ? `${autorizacion.nombre || ''} ${autorizacion.apellido || ''}`.trim()
@@ -5112,13 +5232,448 @@ async function eliminarAutorizacion(id) {
     await listarAutorizaciones();
 }
 
+// ==================== FUNCION CONTROL AAV ====================
+// Submódulo del grupo Pilotos (último hijo). Compara Base AAV, CDA y WEB por número de
+// factura. La lógica pura vive en src/services/controlAavService.js
+// (window.__CDA_MODULES__.controlAav). CUOTA FIREBASE (Spark): cada comparativa se guarda
+// como UN documento compacto en 'comparativasAav' (1 escritura, 0 lecturas extra; el
+// historial se lee SOLO del store local). Tope 20 comparativas (la 21ª pide confirmación y
+// elimina la más antigua: 1 borrado + 1 lápida). Todo texto de archivos va con textContent.
+
+let aavResultados = [];
+let aavFiltrados = [];
+let aavKpis = null;
+let aavPagina = 1;
+const AAV_POR_PAGINA = 50;
+let aavProcesando = false;
+
+function aavModulo() {
+    return (typeof window !== 'undefined' && window.__CDA_MODULES__ && window.__CDA_MODULES__.controlAav) || null;
+}
+
+/** Lector de .xls/.xlsx binarios para el service (SheetJS bajo demanda). Devuelve matrices por hoja. */
+async function leerXlsxParaAav(buffer) {
+    const XLSX = await cargarXLSX();
+    const libro = XLSX.read(buffer, { type: 'array' });
+    return libro.SheetNames.map(nombre => XLSX.utils.sheet_to_json(libro.Sheets[nombre], { header: 1, raw: true, defval: '' }));
+}
+
+function mensajeAav(texto, tipo) {
+    const el = document.getElementById('aav-mensaje');
+    if (!el) return;
+    el.textContent = texto || '';
+    el.style.color = tipo === 'error' ? 'var(--accent)' : 'var(--text-secondary)';
+}
+
+/** Reemplaza los 3 <input type="file"> por copias nuevas (sin archivo seleccionado). */
+function reiniciarInputsAav() {
+    ['aav-file-base', 'aav-file-cda', 'aav-file-web'].forEach(id => {
+        const viejo = document.getElementById(id);
+        if (!viejo) return;
+        const nuevo = viejo.cloneNode(false);
+        nuevo.value = '';
+        viejo.replaceWith(nuevo);
+    });
+}
+
+function renderKpisAav() {
+    const cont = document.getElementById('aav-kpis');
+    if (!cont) return;
+    cont.textContent = '';
+    if (!aavKpis) return;
+    const items = [
+        ['totalAav', 'Total AAV'], ['encontradas', 'Facturas encontradas'], ['noEncontradas', 'No encontradas'],
+        ['nombreIgual', 'Nombre igual'], ['nombreDiferente', 'Nombre diferente'],
+        ['importeCorrecto', 'Importe correcto'], ['importeDiferente', 'Importe diferente'],
+        ['fechaIgual', 'Fecha igual'], ['fechaDiferente', 'Fecha diferente'],
+        ['totalCda', 'Filas CDA'], ['totalWeb', 'Filas WEB']
+    ];
+    items.forEach(([clave, etiqueta]) => {
+        const tarjeta = document.createElement('div');
+        tarjeta.className = 'aav-kpi';
+        tarjeta.dataset.kpi = clave;
+        const valor = document.createElement('strong');
+        valor.id = 'aav-kpi-' + clave;
+        valor.textContent = String(aavKpis[clave] ?? 0);
+        const texto = document.createElement('span');
+        texto.textContent = etiqueta;
+        tarjeta.append(valor, texto);
+        cont.appendChild(tarjeta);
+    });
+}
+
+function aplicarFiltrosAav() {
+    const svc = aavModulo();
+    const q = String(document.getElementById('buscar-control-aav')?.value || '').trim().toLowerCase();
+    const estado = document.getElementById('filtro-estado-control-aav')?.value || 'todos';
+    aavFiltrados = aavResultados.filter(r => {
+        if (estado === 'encontradas' && r.codEstado !== 0) return false;
+        if (estado === 'no-encontradas' && r.codEstado !== 1) return false;
+        if (estado === 'diferencias' && !(r.codEstado === 0 && (r.codNombre === 1 || r.codImporte === 1 || r.codFecha === 1))) return false;
+        if (!q) return true;
+        const pajar = [r.factura, r.piloto, r.estado, r.nombre, r.importe, r.fecha, svc ? svc.detalleOrigen(r) : r.detalle].join(' ').toLowerCase();
+        return pajar.includes(q);
+    });
+}
+
+function renderTablaAav() {
+    const svc = aavModulo();
+    const card = document.getElementById('aav-resultados-card');
+    const tbody = document.getElementById('aav-resultados-body');
+    if (!card || !tbody) return;
+    card.style.display = aavResultados.length ? '' : 'none';
+    tbody.textContent = '';
+    if (!aavResultados.length) { renderPaginadorAav(); return; }
+
+    const totalPaginas = Math.max(1, Math.ceil(aavFiltrados.length / AAV_POR_PAGINA));
+    if (aavPagina > totalPaginas) aavPagina = totalPaginas;
+    const corte = aavFiltrados.slice((aavPagina - 1) * AAV_POR_PAGINA, aavPagina * AAV_POR_PAGINA);
+    if (!corte.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 6;
+        td.style.cssText = 'text-align:center;color:var(--text-secondary);padding:1.5rem;';
+        td.textContent = 'Sin resultados para el filtro aplicado.';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+    }
+    corte.forEach(r => {
+        const tr = document.createElement('tr');
+        const celdas = [r.factura, r.estado, r.nombre, r.importe, r.fecha];
+        celdas.forEach((texto, i) => {
+            const td = document.createElement('td');
+            td.textContent = texto;
+            if (i >= 1) td.className = svc.claseCelda(texto);
+            tr.appendChild(td);
+        });
+        const tdDetalle = document.createElement('td');
+        tdDetalle.className = 'aav-detalle';
+        tdDetalle.textContent = svc.detalleOrigen(r);
+        tr.appendChild(tdDetalle);
+        tbody.appendChild(tr);
+    });
+    renderPaginadorAav();
+}
+
+function renderPaginadorAav() {
+    const cont = document.getElementById('aav-pagination');
+    if (!cont) return;
+    cont.textContent = '';
+    if (!aavResultados.length) return;
+    const totalPaginas = Math.max(1, Math.ceil(aavFiltrados.length / AAV_POR_PAGINA));
+    const anterior = document.createElement('button');
+    anterior.type = 'button';
+    anterior.className = 'btn btn-secondary pagination-prev';
+    anterior.textContent = 'Anterior';
+    anterior.disabled = aavPagina <= 1;
+    anterior.addEventListener('click', () => cambiarPaginaControlAav(-1));
+    const info = document.createElement('span');
+    info.className = 'pagination-info';
+    info.textContent = `Página ${aavPagina} de ${totalPaginas} (${aavFiltrados.length} filas)`;
+    const siguiente = document.createElement('button');
+    siguiente.type = 'button';
+    siguiente.className = 'btn btn-secondary pagination-next';
+    siguiente.textContent = 'Siguiente';
+    siguiente.disabled = aavPagina >= totalPaginas;
+    siguiente.addEventListener('click', () => cambiarPaginaControlAav(1));
+    cont.append(anterior, info, siguiente);
+}
+
+function cambiarPaginaControlAav(direccion) {
+    const totalPaginas = Math.max(1, Math.ceil(aavFiltrados.length / AAV_POR_PAGINA));
+    const nueva = aavPagina + direccion;
+    if (nueva < 1 || nueva > totalPaginas) return;
+    aavPagina = nueva;
+    renderTablaAav();
+}
+
+function filtrarControlAav() {
+    aavPagina = 1;
+    aplicarFiltrosAav();
+    renderTablaAav();
+}
+window.aavBuscarDebounced = debounce(() => filtrarControlAav());
+
+function mostrarResultadosAav(resultados, kpis) {
+    aavResultados = resultados;
+    aavKpis = kpis;
+    aavPagina = 1;
+    const buscar = document.getElementById('buscar-control-aav');
+    const filtro = document.getElementById('filtro-estado-control-aav');
+    if (buscar) buscar.value = '';
+    if (filtro) filtro.value = 'todos';
+    aplicarFiltrosAav();
+    renderKpisAav();
+    renderTablaAav();
+}
+
+/** Limpia inputs y resultados en pantalla (no toca el historial guardado). */
+function limpiarControlAav() {
+    aavResultados = [];
+    aavFiltrados = [];
+    aavKpis = null;
+    aavPagina = 1;
+    reiniciarInputsAav();
+    mensajeAav('');
+    renderKpisAav();
+    renderTablaAav();
+}
+
+/** Guarda la comparativa en el historial (máx. 20). Devuelve true si quedó guardada. */
+async function guardarComparativaAav(svc, resultados, kpis, modoInteligente) {
+    const doc = svc.construirDocumentoComparativa(resultados, kpis, {
+        usuario: currentUser ? (currentUser.nombre || currentUser.username || '') : '',
+        modoInteligente
+    });
+    // Una sola lectura de IndexedDB (sin ir a la nube).
+    const existentes = [...(await getTodos('comparativasAav', { soloLocal: true }))]
+        .sort((a, b) => String(a.fechaEjecucion).localeCompare(String(b.fechaEjecucion)));
+    const sobran = existentes.length - (svc.TOPE_HISTORIAL - 1);
+    const puedePodar = verificarPermiso(currentUser, 'funcion-control-aav', 'eliminar');
+    if (sobran > 0 && puedePodar) {
+        const masAntigua = existentes[0];
+        const cuando = masAntigua && masAntigua.fechaEjecucion ? new Date(masAntigua.fechaEjecucion).toLocaleString('es-AR') : '';
+        const ok = await mostrarConfirmacion(
+            'Historial lleno',
+            `El historial ya tiene ${existentes.length} comparativas (máximo ${svc.TOPE_HISTORIAL}). Para guardar esta se eliminará ${sobran === 1 ? 'la más antigua' + (cuando ? ' (' + cuando + ')' : '') : 'las ' + sobran + ' más antiguas'}. ¿Continuar?`,
+            'warning'
+        );
+        if (!ok) {
+            mostrarToast('No se guardó en el historial. Podés ver y exportar el resultado igualmente.', 'warning');
+            return false;
+        }
+    }
+    const resp = await conCorteDeSeguridad(guardar('comparativasAav', doc), 1500, '__corte__');
+    let guardado = !!resp && resp !== '__corte__';
+    if (!guardado) guardado = !!(await obtenerPorId('comparativasAav', doc.id));
+    if (!guardado) {
+        mostrarToast('No se pudo guardar la comparativa en el historial.', 'error');
+        return false;
+    }
+    // Poda DESPUÉS de guardar la nueva: si el guardado falla no se pierde historial.
+    if (sobran > 0) {
+        if (puedePodar) {
+            for (let i = 0; i < sobran; i++) {
+                try {
+                    await conCorteDeSeguridad(eliminar('comparativasAav', existentes[i].id), 1500);
+                } catch (errPoda) {
+                    console.warn('[control-aav] no se pudo podar una comparativa antigua:', errPoda?.message || errPoda);
+                }
+            }
+        } else {
+            mostrarToast('No se pudo podar el historial (sin permiso de eliminar). La comparativa nueva se guardó igualmente.', 'warning');
+        }
+    }
+    if (doc.recortadoNube) {
+        mostrarToast('La comparativa superó el tamaño máximo y se guardó recortada (solo diferencias y no encontradas). Exportá ahora el CSV completo.', 'warning');
+    } else {
+        mostrarToast('Comparativa guardada en el historial.');
+    }
+    return true;
+}
+
+/** Ejecuta el control con los 3 archivos elegidos. */
+async function ejecutarControlAav() {
+    if (!verificarPermiso(currentUser, 'funcion-control-aav', 'crear')) {
+        mostrarToast('No tenés permiso para ejecutar el control.', 'error');
+        return;
+    }
+    if (aavProcesando) return;
+    const svc = aavModulo();
+    if (!svc) { mostrarToast('El módulo de control AAV no está disponible.', 'error'); return; }
+
+    const aav = document.getElementById('aav-file-base')?.files?.[0];
+    const cda = document.getElementById('aav-file-cda')?.files?.[0];
+    const web = document.getElementById('aav-file-web')?.files?.[0];
+    const faltan = [!aav && 'Base AAV', !cda && 'CDA', !web && 'WEB'].filter(Boolean);
+    if (faltan.length) {
+        const msg = 'Seleccioná los 3 archivos. Falta: ' + faltan.join(', ') + '.';
+        mensajeAav(msg, 'error');
+        mostrarToast(msg, 'error');
+        return;
+    }
+
+    const modoInteligente = !!document.getElementById('aav-modo-inteligente')?.checked;
+    const btn = document.getElementById('btn-ejecutar-control-aav');
+    aavProcesando = true;
+    if (btn) btn.disabled = true;
+    mensajeAav('Procesando archivos...');
+    let salida;
+    try {
+        salida = await svc.ejecutarComparacion({ aav, cda, web, leerXlsx: leerXlsxParaAav, modoInteligente });
+    } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        mensajeAav(msg, 'error');
+        mostrarToast(msg, 'error');
+        aavProcesando = false;
+        if (btn) btn.disabled = false;
+        return; // el parseo falló: no se guarda nada
+    }
+
+    try {
+        mostrarResultadosAav(salida.resultados, salida.kpis);
+        mensajeAav(`Control finalizado: ${salida.kpis.totalAav} facturas de la Base AAV analizadas.`);
+        try {
+            await guardarComparativaAav(svc, salida.resultados, salida.kpis, modoInteligente);
+        } catch (errGuardar) {
+            console.error('[control-aav] no se pudo guardar el historial:', errGuardar);
+            mostrarToast('Se mostró el resultado pero no se pudo guardar en el historial.', 'error');
+        }
+        await renderHistorialAav();
+    } finally {
+        aavProcesando = false;
+        if (btn) btn.disabled = false;
+    }
+}
+
+function descargarArchivoAav(contenido, nombre, mime) {
+    const blob = new Blob([contenido], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nombre;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function sellosAav() {
+    const d = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+function exportarControlAavCsv() {
+    const svc = aavModulo();
+    if (!svc || !aavResultados.length) { mostrarToast('No hay resultados para exportar.', 'warning'); return; }
+    descargarArchivoAav(svc.generarCSV(aavResultados), `control-aav-${sellosAav()}.csv`, 'text/csv;charset=utf-8');
+}
+
+function exportarControlAavXls() {
+    const svc = aavModulo();
+    if (!svc || !aavResultados.length) { mostrarToast('No hay resultados para exportar.', 'warning'); return; }
+    descargarArchivoAav(svc.generarXLS(aavResultados), `control-aav-${sellosAav()}.xls`, 'application/vnd.ms-excel;charset=utf-8');
+}
+
+/** Historial: una sola lectura del store LOCAL (sin nube). */
+async function renderHistorialAav() {
+    const tbody = document.getElementById('aav-historial-body');
+    if (!tbody) return;
+    let docs = [];
+    try {
+        docs = await getTodos('comparativasAav', { soloLocal: true });
+    } catch (e) {
+        console.warn('[control-aav] no se pudo leer el historial local:', e?.message || e);
+    }
+    docs = [...docs].sort((a, b) => String(b.fechaEjecucion).localeCompare(String(a.fechaEjecucion)));
+    tbody.textContent = '';
+    if (!docs.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 5;
+        td.style.cssText = 'text-align:center;color:var(--text-secondary);padding:1.5rem;';
+        td.textContent = 'Todavía no hay comparativas guardadas.';
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+    }
+    const puedeEliminar = verificarPermiso(currentUser, 'funcion-control-aav', 'eliminar');
+    docs.forEach(doc => {
+        const k = doc.kpis || {};
+        const tr = document.createElement('tr');
+        tr.dataset.comparativaId = String(doc.id);
+        const fecha = doc.fechaEjecucion ? new Date(doc.fechaEjecucion).toLocaleString('es-AR') : '-';
+        const resumen = `${k.totalAav ?? 0} AAV · ${k.encontradas ?? 0} encontradas · ${k.noEncontradas ?? 0} no encontradas · `
+            + `dif. nombre ${k.nombreDiferente ?? 0} / importe ${k.importeDiferente ?? 0} / fecha ${k.fechaDiferente ?? 0}`
+            + (doc.recortadoNube ? ' (guardada recortada)' : '');
+        [fecha, doc.usuario || '-', doc.modoInteligente ? 'Inteligente' : 'Exacto', resumen].forEach((texto, idx) => {
+            const td = document.createElement('td');
+            td.textContent = texto;
+            // El resumen es largo: que haga salto de línea en vez de pisar la columna de acciones.
+            if (idx === 3) td.style.cssText = 'white-space:normal;min-width:200px;';
+            tr.appendChild(td);
+        });
+        const tdAcc = document.createElement('td');
+        tdAcc.style.cssText = 'text-align:right;white-space:nowrap;';
+        const ver = document.createElement('button');
+        ver.type = 'button';
+        ver.className = 'btn btn-secondary aav-btn-ver';
+        ver.textContent = 'Ver Resultado';
+        ver.addEventListener('click', () => verResultadoAav(doc.id));
+        tdAcc.appendChild(ver);
+        if (puedeEliminar) {
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'btn btn-secondary aav-btn-eliminar';
+            del.style.marginLeft = '0.5rem';
+            del.textContent = 'Eliminar';
+            del.addEventListener('click', () => eliminarComparativaAav(doc.id));
+            tdAcc.appendChild(del);
+        }
+        tr.appendChild(tdAcc);
+        tbody.appendChild(tr);
+    });
+}
+
+/** Reabre una comparativa guardada expandiendo el documento compacto. */
+async function verResultadoAav(id) {
+    const svc = aavModulo();
+    if (!svc) return;
+    const doc = await obtenerPorId('comparativasAav', id);
+    if (!doc || !Array.isArray(doc.filas)) { mostrarToast('No se encontró la comparativa.', 'error'); return; }
+    mostrarResultadosAav(doc.filas.map(svc.expandirFila), doc.kpis || {});
+    mensajeAav(doc.recortadoNube
+        ? 'Resultado guardado recortado: solo se conservaron diferencias y facturas no encontradas.'
+        : 'Resultado del historial (' + (doc.fechaEjecucion ? new Date(doc.fechaEjecucion).toLocaleString('es-AR') : '') + ').');
+}
+
+async function eliminarComparativaAav(id) {
+    if (!verificarPermiso(currentUser, 'funcion-control-aav', 'eliminar')) {
+        mostrarToast('No tenés permiso para eliminar comparativas.', 'error');
+        return;
+    }
+    const confirmado = await mostrarConfirmacion(
+        'Eliminar comparativa',
+        '¿Eliminar esta comparativa del historial? Esta acción no se puede deshacer.',
+        'warning'
+    );
+    if (!confirmado) return;
+    try {
+        await conCorteDeSeguridad(eliminar('comparativasAav', id), 1500);
+        mostrarToast('Comparativa eliminada correctamente.');
+    } catch (err) {
+        mostrarToast('No se pudo eliminar la comparativa: ' + (err && err.message ? err.message : err), 'error');
+    }
+    await renderHistorialAav();
+}
+
+/** Entrada de la vista (viewManager.cargarDatosVista). */
+async function inicializarControlAav() {
+    await renderHistorialAav();
+    renderKpisAav();
+    renderTablaAav();
+}
+
+window.inicializarControlAav = inicializarControlAav;
+window.ejecutarControlAav = ejecutarControlAav;
+window.limpiarControlAav = limpiarControlAav;
+window.filtrarControlAav = filtrarControlAav;
+window.cambiarPaginaControlAav = cambiarPaginaControlAav;
+window.exportarControlAavCsv = exportarControlAavCsv;
+window.exportarControlAavXls = exportarControlAavXls;
+window.verResultadoAav = verResultadoAav;
+window.eliminarComparativaAav = eliminarComparativaAav;
+window.renderHistorialAav = renderHistorialAav;
+// ==================== FIN FUNCION CONTROL AAV ====================
+
 // NOTA: la importación masiva documentada más abajo (parser nativo + lotes).
 /**
  * Abre el modal para editar una autorización (agregar o cambiar el enlace, o
  * corregir nombre/apellido/categoría). Precarga el registro seleccionado.
  */
 async function editarAutorizacion(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const a = await obtenerPorId('autorizaciones', Number(id));
     if (!a) { mostrarToast('La autorización seleccionada no existe.', 'error'); return; }
 
@@ -5144,7 +5699,7 @@ async function editarAutorizacion(id) {
  * id original; solo sobrescribe los datos editados (incluido el enlace).
  */
 async function guardarEdicionAutorizacion() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const modal = document.getElementById('modal-editar-autorizacion');
     const id = Number(modal.dataset.autorizacionId);
     if (!id) { mostrarToast('No se pudo identificar la autorización a editar.', 'error'); return; }
@@ -5204,7 +5759,7 @@ const AUTORIZACIONES_BATCH_MAX = 400;
 
 /** Dispara el selector de archivo oculto de autorizaciones. */
 function dispararImportarAutorizaciones() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('autorizacion-import-file')?.click();
 }
 
@@ -5270,7 +5825,7 @@ function extraerRegistrosAutorizacion(filas) {
 
 /** Lee el archivo elegido y lo importa por lotes (con feedback en el botón). */
 async function importarAutorizacionesPilotos(event) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const input = (event && event.target) || document.getElementById('autorizacion-import-file');
     const archivo = input && input.files ? input.files[0] : null;
     if (!archivo) return;
@@ -5362,7 +5917,7 @@ let categoriaAuthEditandoId = null;
 
 /** Abre el sub-modal de gestión de categorías (solo usuarios con permiso de edición). */
 async function abrirModalCategoriasAuth() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear') && !puedeEditar('editar') && !puedeEditar('eliminar')) return;
     cancelarEdicionCategoriaAuth();
     await renderizarListaCategoriasAuth();
     openModal('subModalCategoriasAuth');
@@ -5394,23 +5949,28 @@ async function renderizarListaCategoriasAuth() {
         const btns = document.createElement('span');
         btns.style.cssText = 'display:flex;align-items:center;gap:0.3rem;';
 
-        const btnEditar = document.createElement('button');
-        btnEditar.type = 'button';
-        btnEditar.className = 'action-btn';
-        btnEditar.title = 'Editar categoría';
-        btnEditar.innerHTML = '<i class="fa-solid fa-pen-to-square"></i>';
-        btnEditar.onclick = () => editarCategoriaAuth(c.id);
-        btns.appendChild(btnEditar);
+        if (puedeEditar('editar')) {
+            const btnEditar = document.createElement('button');
+            btnEditar.type = 'button';
+            btnEditar.className = 'action-btn';
+            btnEditar.title = 'Editar categoría';
+            btnEditar.innerHTML = '<i class="fa-solid fa-pen-to-square"></i>';
+            btnEditar.onclick = () => editarCategoriaAuth(c.id);
+            btns.appendChild(btnEditar);
+        }
 
-        const btnEliminar = document.createElement('button');
-        btnEliminar.type = 'button';
-        btnEliminar.className = 'action-btn';
-        btnEliminar.title = 'Eliminar categoría';
-        btnEliminar.innerHTML = '<i class="fa-solid fa-trash"></i>';
-        btnEliminar.onclick = () => eliminarCategoriaAuth(c.id, c.nombre || '');
-        btns.appendChild(btnEliminar);
+        if (puedeEditar('eliminar')) {
+            const btnEliminar = document.createElement('button');
+            btnEliminar.type = 'button';
+            btnEliminar.className = 'action-btn';
+            btnEliminar.title = 'Eliminar categoría';
+            btnEliminar.innerHTML = '<i class="fa-solid fa-trash"></i>';
+            btnEliminar.onclick = () => eliminarCategoriaAuth(c.id, c.nombre || '');
+            btns.appendChild(btnEliminar);
+        }
 
-        div.appendChild(btns);
+        if (btns.childElementCount > 0) div.appendChild(btns);
+
         container.appendChild(div);
     });
 }
@@ -5430,7 +5990,7 @@ function cancelarEdicionCategoriaAuth() {
 
 /** Pone el sub-modal en modo "Editar" con la categoría precargada en el input. */
 async function editarCategoriaAuth(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const categoria = await obtenerPorId('categorias', Number(id));
     if (!categoria) return;
 
@@ -5449,7 +6009,7 @@ async function editarCategoriaAuth(id) {
 
 /** Alta o edición (según `categoriaAuthEditandoId`) de la categoría en el sub-modal. */
 async function guardarCategoriaAuthModal() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar(categoriaAuthEditandoId === null ? 'crear' : 'editar')) return;
     const input = document.getElementById('nueva-categoria-auth');
     if (!input) return;
 
@@ -5492,7 +6052,7 @@ async function guardarCategoriaAuthModal() {
 
 /** Elimina una categoría del catálogo (con el modal de confirmación de la app). */
 async function eliminarCategoriaAuth(id, label) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     if (typeof id === 'undefined' || id === null) return;
 
     // mostrarConfirmacion() asigna el mensaje con textContent: no hace falta escapar.
@@ -5554,16 +6114,55 @@ async function cargarConfiguracionGlobal() {
     }
 }
 
+// ---- API key de Serper: documento aparte `secretosGlobal/serper` ----
+// Antes vivía en `configuracionGlobal/1`, legible por cualquier usuario con
+// sesión (incluidos 'viewer' y cuentas recién creadas). Ahora está en una
+// colección cuyas reglas solo dejan leer a admin/editor/supervisor activos.
+// NO se guarda en IndexedDB: 'configuracionGlobal' se sincroniza a la nube de
+// forma genérica y volvería a publicar la clave en el documento general.
+
+/** Espera una promesa con límite de tiempo y RECHAZA al vencer (a diferencia de conCorteDeSeguridad). */
+function esperarConLimite(promesa, ms, etiqueta) {
+    return Promise.race([
+        Promise.resolve(promesa),
+        new Promise((_, rechazar) => setTimeout(() => rechazar(new Error(`${etiqueta}: tiempo de espera agotado`)), ms))
+    ]);
+}
+
+/** Runtime de Firebase listo para operar con sesión, o null. */
+function runtimeFirebaseConSesion() {
+    const rt = (typeof window !== 'undefined' && window.__CDA_FIREBASE_RUNTIME__) || null;
+    return (rt && rt.dbFirebase && typeof rt.doc === 'function' && rt.auth && rt.auth.currentUser) ? rt : null;
+}
+
+/** Lee la API key de Serper desde `secretosGlobal/serper`. Devuelve '' si no existe o no hay permiso. */
+async function cargarSerperApiKey() {
+    const rt = runtimeFirebaseConSesion();
+    if (!rt || typeof rt.getDoc !== 'function') return '';
+    try {
+        const snap = await conCorteDeSeguridad(rt.getDoc(rt.doc(rt.dbFirebase, 'secretosGlobal', 'serper')), 1500, null);
+        if (snap && typeof snap.exists === 'function' && snap.exists()) {
+            const data = snap.data() || {};
+            return String(data.apiKey || '').trim();
+        }
+    } catch (e) {
+        console.warn('No se pudo leer la API key de Serper desde Firestore:', e);
+    }
+    return '';
+}
+
 async function precargarEnlaceSheets() {
     const input = document.getElementById('config-url-sheets');
     const inputKey = document.getElementById('config-serper-key');
     const cfg = await cargarConfiguracionGlobal();
     if (input) input.value = cfg.urlGoogleSheets || '';
     if (inputKey) {
-        // Prioridad al espejo local (misma clave que lee la auditoría ACTC).
+        // Prioridad al espejo local (misma clave que lee la auditoría ACTC);
+        // luego el secreto en la nube y, por último, el campo heredado de
+        // `configuracionGlobal` (se migra al pulsar "Guardar").
         let local = '';
         try { local = String(localStorage.getItem('serper_api_key') || ''); } catch (e) { /* sin localStorage */ }
-        inputKey.value = local || (cfg.serperApiKey || '');
+        inputKey.value = local || (await cargarSerperApiKey()) || (cfg.serperApiKey || '');
     }
 }
 
@@ -5576,27 +6175,58 @@ async function guardarConfiguracion() {
     // de los valores previos para que un input ausente no borre el otro ajuste.
     const cfgPrevia = await cargarConfiguracionGlobal();
     const urlGoogleSheets = input ? input.value.trim() : (cfgPrevia.urlGoogleSheets || '');
-    const serperApiKey = inputKey ? inputKey.value.trim() : (cfgPrevia.serperApiKey || '');
+    // Sin input de la key en pantalla NO se toca el secreto (ni se borra el heredado).
+    const serperApiKey = inputKey ? inputKey.value.trim() : '';
     try {
-        await guardar('configuracionGlobal', { id: 1, urlGoogleSheets, serperApiKey });
-        // Escritura a la nube (Firebase): documento único `configuracionGlobal/1`
-        // para que la key de Serper y los ajustes se lean desde cualquier
-        // navegador con sesión. Corte anti-cuota de 1.5 s.
-        const rt = (typeof window !== 'undefined' && window.__CDA_FIREBASE_RUNTIME__) || null;
-        if (rt && rt.dbFirebase && typeof rt.setDoc === 'function' && typeof rt.doc === 'function' && rt.auth && rt.auth.currentUser) {
-            await conCorteDeSeguridad(
-                rt.setDoc(rt.doc(rt.dbFirebase, 'configuracionGlobal', '1'), { id: 1, urlGoogleSheets, serperApiKey }),
-                1500
+        const rt = runtimeFirebaseConSesion();
+        const hayNube = !!(rt && typeof rt.setDoc === 'function');
+
+        // 1) El SECRETO primero y con verificación estricta: si falla (permisos,
+        //    red), se aborta ANTES de tocar `configuracionGlobal`, que todavía
+        //    puede contener la clave heredada. Así nunca se pierde la key.
+        if (inputKey && hayNube) {
+            await esperarConLimite(
+                rt.setDoc(rt.doc(rt.dbFirebase, 'secretosGlobal', 'serper'), {
+                    apiKey: serperApiKey,
+                    actualizadoEn: new Date().toISOString()
+                }),
+                8000,
+                'Guardar la API key de Serper'
             );
+        }
+
+        // 2) Ajustes generales SIN la key (IndexedDB se sincroniza a la nube de
+        //    forma genérica: la key no puede estar en este registro).
+        await guardar('configuracionGlobal', { id: 1, urlGoogleSheets });
+        let generalEnNube = true;
+        if (hayNube) {
+            // `setDoc` reemplaza el documento: al guardar con la key en pantalla se
+            // elimina el campo heredado `serperApiKey` (ya migrado al paso 1).
+            // Sin la key en pantalla se usa merge para no borrar nada heredado.
+            // conCorteDeSeguridad devuelve `null` si falló o venció (undefined = ok).
+            const ref = rt.doc(rt.dbFirebase, 'configuracionGlobal', '1');
+            const resultado = await conCorteDeSeguridad(
+                inputKey
+                    ? rt.setDoc(ref, { id: 1, urlGoogleSheets })
+                    : rt.setDoc(ref, { id: 1, urlGoogleSheets }, { merge: true }),
+                3000
+            );
+            generalEnNube = resultado !== null;
         }
         // Espejo local: la auditoría ACTC recupera la key desde
         // `localStorage['serper_api_key']` cuando no hay nube disponible.
-        try {
-            if (serperApiKey) localStorage.setItem('serper_api_key', serperApiKey);
-            else localStorage.removeItem('serper_api_key');
-        } catch (e) { /* localStorage no disponible: no bloquea */ }
+        if (inputKey) {
+            try {
+                if (serperApiKey) localStorage.setItem('serper_api_key', serperApiKey);
+                else localStorage.removeItem('serper_api_key');
+            } catch (e) { /* localStorage no disponible: no bloquea */ }
+        }
         if (typeof invalidarCache === 'function') invalidarCache('configuracionGlobal');
-        mostrarToast('Configuración guardada correctamente.');
+        if (!generalEnNube) {
+            mostrarToast('Guardado, pero no se pudo actualizar la configuración general en la nube. Reintentá con conexión.', 'warning');
+        } else {
+            mostrarToast('Configuración guardada correctamente.');
+        }
         document.querySelectorAll('.config-save-msg').forEach(msg => {
             msg.textContent = '✓ Guardado';
             msg.style.color = 'var(--accent)';
@@ -6066,10 +6696,10 @@ async function listarCategoriasCircuitos() {
     if (catBody) {
         catBody.innerHTML = '';
         categorias.forEach(c => {
-            const acciones = puedeEditar() ? `
+            const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
                 <td style="text-align:right;">
-                    <button class="action-btn" onclick="editarCategoria(${c.id})"><i class="fa-solid fa-pen-to-square"></i></button>
-                    <button class="action-btn delete" onclick="eliminarCategoria(${c.id})"><i class="fa-solid fa-trash"></i></button>
+                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCategoria(${Number(c.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCategoria(${Number(c.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </td>
             ` : '';
             catBody.innerHTML += `
@@ -6086,10 +6716,10 @@ async function listarCategoriasCircuitos() {
     if (circBody) {
         circBody.innerHTML = '';
         circuitos.forEach(c => {
-            const acciones = puedeEditar() ? `
+            const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
                 <td style="text-align:right;">
-                    <button class="action-btn" onclick="editarCircuito(${c.id})"><i class="fa-solid fa-pen-to-square"></i></button>
-                    <button class="action-btn delete" onclick="eliminarCircuito(${c.id})"><i class="fa-solid fa-trash"></i></button>
+                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCircuito(${Number(c.id)})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCircuito(${Number(c.id)})"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </td>
             ` : '';
             circBody.innerHTML += `
@@ -6103,7 +6733,7 @@ async function listarCategoriasCircuitos() {
 }
 
 function openModalCategoria() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('form-categoria').reset();
     document.getElementById('categoria-id').value = '';
     document.getElementById('categoria-modal-title').innerText = 'Agregar Categoría';
@@ -6111,7 +6741,7 @@ function openModalCategoria() {
 }
 
 async function editarCategoria(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const c = await obtenerPorId('categorias', id);
     if (!c) return;
     document.getElementById('categoria-id').value = c.id;
@@ -6123,8 +6753,8 @@ async function editarCategoria(id) {
 
 async function guardarCategoriaForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
     const id = document.getElementById('categoria-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const cat = { nombre: document.getElementById('categoria-nombre').value, descripcion: document.getElementById('categoria-descripcion').value, activo: true };
     if (id) cat.id = Number(id);
     await guardar('categorias', cat);
@@ -6133,14 +6763,32 @@ async function guardarCategoriaForm(e) {
 }
 
 async function eliminarCategoria(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
+    const enUso = (await getTodos('competencias'))
+        .filter(c => (c.categoriasIds || []).some(cid => String(cid) === String(id)));
+    if (enUso.length > 0) {
+        mostrarToast(`No se puede eliminar: ${enUso.length} competencia(s) usan esta categoría. Quitala de ellas primero.`, 'error');
+        return;
+    }
+    // Integridad referencial: gastos e inscripciones (no canceladas) que usan la categoría la bloquean.
+    const gastosEnUso = (await getTodos('gastos')).filter(g => String(g.categoriaId) === String(id));
+    if (gastosEnUso.length > 0) {
+        mostrarToast(`No se puede eliminar: ${gastosEnUso.length} gasto(s) usan esta categoría. Reasignalos primero.`, 'error');
+        return;
+    }
+    const inscripcionesEnUso = (await getTodos('inscripciones'))
+        .filter(i => String(i.categoriaId) === String(id) && i.estadoInscripcion !== 'cancelada');
+    if (inscripcionesEnUso.length > 0) {
+        mostrarToast(`No se puede eliminar: ${inscripcionesEnUso.length} inscripción(es) usan esta categoría. Cancelalas primero.`, 'error');
+        return;
+    }
     if (!confirm('¿Eliminar esta categoría?')) return;
     await eliminar('categorias', id);
     listarCategoriasCircuitos();
 }
 
 function openModalCircuito() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('form-circuito').reset();
     document.getElementById('circuito-id').value = '';
     document.getElementById('circuito-modal-title').innerText = 'Agregar Autódromo';
@@ -6148,7 +6796,7 @@ function openModalCircuito() {
 }
 
 async function editarCircuito(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const c = await obtenerPorId('circuitos', id);
     if (!c) return;
     document.getElementById('circuito-id').value = c.id;
@@ -6160,8 +6808,8 @@ async function editarCircuito(id) {
 
 async function guardarCircuitoForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
     const id = document.getElementById('circuito-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const circ = { nombre: document.getElementById('circuito-nombre').value, ubicacion: document.getElementById('circuito-ubicacion').value };
     if (id) circ.id = Number(id);
     await guardar('circuitos', circ);
@@ -6170,7 +6818,13 @@ async function guardarCircuitoForm(e) {
 }
 
 async function eliminarCircuito(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
+    const enUso = (await getTodos('competencias'))
+        .filter(c => String(c.circuitoId) === String(id));
+    if (enUso.length > 0) {
+        mostrarToast(`No se puede eliminar: ${enUso.length} competencia(s) usan este autódromo. Cambiales el autódromo primero.`, 'error');
+        return;
+    }
     if (!confirm('¿Eliminar este autódromo?')) return;
     await eliminar('circuitos', id);
     listarCategoriasCircuitos();
@@ -6546,6 +7200,7 @@ function openModalUsuario() {
     document.getElementById('usuario-id').value = '';
     document.getElementById('usuario-modal-title').innerText = 'Nuevo Usuario';
     document.getElementById('usuario-password').required = true;
+    document.getElementById('usuario-password').placeholder = 'Ingrese contraseña';
     document.getElementById('password-hint').style.display = 'none';
     // limpiar campo de hash mostrado para nuevo usuario
     const passwordToggle = document.getElementById('usuario-password-show');
@@ -6576,6 +7231,7 @@ async function editarUsuario(id) {
     renderizarMatrizPermisos(obtenerPermisosEfectivos(u));
     document.getElementById('usuario-password').value = '';
     document.getElementById('usuario-password').required = false;
+    document.getElementById('usuario-password').placeholder = 'No se puede cambiar desde la app (dejar vacío)';
     document.getElementById('password-hint').style.display = 'block';
     document.getElementById('usuario-modal-title').innerText = 'Editar Usuario';
     const passwordToggle = document.getElementById('usuario-password-show');
@@ -6693,7 +7349,14 @@ async function guardarUsuarioFormInterno() {
         const esNube = !/^\d+$/.test(String(id));
         usuario.id = esNube ? String(id) : Number(id);
         if (password) {
-            usuario.passwordHash = await hashPassword(password);
+            // Firebase Auth NO permite que un cliente web cambie la contraseña de OTRA
+            // cuenta (exige Admin SDK / Cloud Function). Guardar solo el hash local
+            // dejaba a la app diciendo "Contraseña actualizada" cuando el login real
+            // seguía usando la anterior. Se rechaza en vez de informar un éxito falso.
+            mostrarToast('No se puede cambiar la contraseña de un usuario existente desde la app: ' +
+                'Firebase Authentication no lo permite desde el navegador. Dejá el campo vacío para guardar ' +
+                'los demás cambios, o eliminá el usuario en Firebase (Authentication) y en la app y volvé a crearlo.', 'error');
+            return;
         } else {
             const existente = await _buscarUsuarioPorId(id);
             usuario.passwordHash = existente ? existente.passwordHash : undefined;
@@ -6782,6 +7445,83 @@ async function guardarUsuarioFormInterno() {
     mostrarToast(`Usuario guardado correctamente. Usuario: ${usuario.username}${password ? ' | Contraseña actualizada' : ' | Contraseña sin cambios'}`, 'success');
     closeModal('modal-usuario');
     await listarUsuarios();
+}
+
+// ==================== CAMBIAR MI CONTRASEÑA (Firebase Auth) ====================
+// Cada usuario cambia SOLO la suya: Auth exige re-autenticar con la actual y no
+// permite tocar cuentas ajenas desde el navegador.
+function abrirModalCambiarPassword() {
+    const form = document.getElementById('form-cambiar-password');
+    if (form) form.reset();
+    const err = document.getElementById('cp-error');
+    if (err) err.textContent = '';
+    openModal('modal-cambiar-password');
+    const actual = document.getElementById('cp-actual');
+    if (actual) actual.focus();
+}
+
+async function guardarCambioPassword(event) {
+    if (event) event.preventDefault();
+    const errEl = document.getElementById('cp-error');
+    const btn = document.getElementById('cp-guardar');
+    const mostrarError = (msg) => { errEl.textContent = msg; };
+    mostrarError('');
+
+    const actual = document.getElementById('cp-actual').value;
+    const nueva = document.getElementById('cp-nueva').value;
+    const repetir = document.getElementById('cp-repetir').value;
+
+    if (nueva.length < 6) { mostrarError('La contraseña nueva debe tener al menos 6 caracteres.'); return; }
+    if (nueva !== repetir) { mostrarError('La contraseña nueva y su repetición no coinciden.'); return; }
+    if (nueva === actual) { mostrarError('La contraseña nueva debe ser distinta de la actual.'); return; }
+
+    const rt = window.__CDA_FIREBASE_RUNTIME__;
+    const user = rt && rt.auth && rt.auth.currentUser;
+    if (!user || !user.email || typeof rt.updatePassword !== 'function' ||
+        typeof rt.reauthenticateWithCredential !== 'function' || !rt.EmailAuthProvider) {
+        mostrarError('Para cambiar la contraseña necesitás haber iniciado sesión con conexión a Firebase.');
+        return;
+    }
+
+    btn.disabled = true;
+    try {
+        const credencial = rt.EmailAuthProvider.credential(user.email, actual);
+        await rt.reauthenticateWithCredential(user, credencial);
+        await rt.updatePassword(user, nueva);
+    } catch (e) {
+        const code = e && e.code ? String(e.code) : '';
+        if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+            mostrarError('La contraseña actual no es correcta.');
+        } else if (code === 'auth/weak-password') {
+            mostrarError('La contraseña nueva es demasiado débil.');
+        } else if (code === 'auth/too-many-requests') {
+            mostrarError('Demasiados intentos. Esperá unos minutos y volvé a probar.');
+        } else if (code === 'auth/requires-recent-login') {
+            mostrarError('Por seguridad, cerrá sesión, volvé a entrar y reintentá.');
+        } else {
+            console.warn('[password] No se pudo cambiar la contraseña:', code);
+            mostrarError('No se pudo cambiar la contraseña' + (code ? ' (' + code + ')' : '') + '. No se modificó nada.');
+        }
+        btn.disabled = false;
+        return;
+    }
+
+    // Auth ya aceptó el cambio. Se actualiza el hash del respaldo local (login
+    // sin conexión) para que la contraseña vieja no siga valiendo en este equipo.
+    try {
+        const uname = String(user.email).split('@')[0].toLowerCase();
+        const locales = (await getTodos('usuarios', { soloLocal: true }))
+            .filter(u => String(u.username || '').toLowerCase() === uname);
+        for (const u of locales) {
+            await guardar('usuarios', { ...u, passwordHash: await hashPassword(nueva) });
+        }
+    } catch (e) {
+        console.warn('[password] No se pudo actualizar el respaldo local:', e && e.message);
+    }
+
+    btn.disabled = false;
+    closeModal('modal-cambiar-password');
+    mostrarToast('Contraseña actualizada correctamente.', 'success');
 }
 
 function togglePasswordVisibilityModal() {
@@ -7021,35 +7761,24 @@ async function purgarUsuarios() {
 
 async function exportarDatos() {
     if (!puedeEditar()) return;
-    const backup = {
-        categorias: await getTodos('categorias'),
-        circuitos: await getTodos('circuitos'),
-        staff: await getTodos('staff'),
-        competencias: await getTodos('competencias'),
-        gastos: await getTodos('gastos'),
-        conceptos: await getTodos('conceptos'),
-        rendiciones: await getTodos('rendiciones'),
-        detalleGastos: await getTodos('detalleGastos'),
-        adjuntos: await getTodos('adjuntos'),
-        proveedores: await getTodos('proveedores'),
-        campeonatos: await getTodos('campeonatos'),
-        categoriasInventario: await getTodos('categoriasInventario'),
-        subcategoriasInventario: await getTodos('subcategoriasInventario'),
-        talles: await getTodos('talles'),
-        articulos: await getTodos('articulos'),
-        articuloTalles: await getTodos('articuloTalles'),
-        movimientosInventario: await getTodos('movimientosInventario'),
-        entregasInventario: await getTodos('entregasInventario'),
-        detalleEntregas: await getTodos('detalleEntregas'),
-        imagenesArticulo: await getTodos('imagenesArticulo'),
-        personalCompetencia: await getTodos('personalCompetencia'),
-        designacionesPersonal: await getTodos('designacionesPersonal'),
-        listaCorreosDesignaciones: await getTodos('listaCorreosDesignaciones'),
-        ubicacionesInventario: await getTodos('ubicacionesInventario'),
-        penalidades: await getTodos('penalidades'),
-        tiposSancion: await getTodos('tiposSancion'),
-        autorizaciones: await getTodos('autorizaciones')
-    };
+    // Lectura estricta y SOLO local de todos los stores (excepto 'usuarios' y cachés derivadas).
+    // Si algo falla se aborta: nunca se genera un backup parcial sin avisar.
+    let lectura;
+    try {
+        lectura = await leerStoresParaBackup();
+    } catch (err) {
+        console.error('[backup] Exportación abortada:', err);
+        mostrarToast('Exportación abortada, no se generó el archivo: ' + (err && err.message ? err.message : err), 'error');
+        return;
+    }
+    const backup = Object.assign({
+        __meta: {
+            version: 1,
+            generado: new Date().toISOString(),
+            stores: lectura.stores,
+            conteos: lectura.conteos
+        }
+    }, lectura.datos);
     const jsonString = `data:text/json;charset=utf-8,${encodeURIComponent(JSON.stringify(backup, null, 2))}`;
     const a = document.createElement('a');
     a.setAttribute('href', jsonString);
@@ -7067,9 +7796,10 @@ async function importarDatos(e) {
     reader.onload = async (event) => {
         try {
             const data = JSON.parse(event.target.result);
-            if (data.categorias || data.circuitos || data.staff || data.competencias || data.gastos ||
-                data.designacionesPersonal || data.listaCorreosDesignaciones) {
-                if (confirm('ATENCIÓN: Se reemplazarán todos los datos actuales de carreras, categorías, circuitos y gastos. Los usuarios no se afectarán. ¿Continuar?')) {
+            if (data && (data.categorias || data.circuitos || data.staff || data.competencias || data.gastos ||
+                data.designacionesPersonal || data.listaCorreosDesignaciones)) {
+                if (confirm('ATENCIÓN: Se reemplazarán todos los datos actuales de carreras, categorías, circuitos y gastos. Los usuarios no se afectarán. ' +
+                    'La restauración reemplaza los datos de ESTE equipo. Los datos que existan en la nube se volverán a descargar al sincronizar. ¿Continuar?')) {
                     await importarTodo(data);
                     alert('Datos importados correctamente.');
                     const activeView = document.querySelector('.view.active').id.replace('view-', '');
@@ -7079,7 +7809,14 @@ async function importarDatos(e) {
                 alert('El archivo no parece ser un backup válido.');
             }
         } catch(err) {
-            alert('Error al leer el archivo JSON.');
+            if (err instanceof SyntaxError) {
+                alert('Error al leer el archivo JSON: el archivo no tiene formato JSON válido.');
+            } else if (err && typeof err.message === 'string' && err.message.length > 0) {
+                // 'Backup inválido: ...' o 'No se pudo restaurar; no se modificó nada: ...'
+                alert(err.message);
+            } else {
+                alert('Error inesperado al importar el backup.');
+            }
         }
     };
     reader.readAsText(file);
@@ -7095,7 +7832,7 @@ async function actualizarSelectoresFormularios() {
     const staff = await getTodos('staff');
 
     // Helper para construir <option> de forma segura escapando valores
-    function opcionSegura(value, texto) { return `<option value="${value}">${escapeHtml(texto)}</option>`; }
+    function opcionSegura(value, texto) { return `<option value="${escapeHtml(value)}">${escapeHtml(texto)}</option>`; }
 
     const selectCircuito = document.getElementById('competencia-circuito');
     const savedCirc = selectCircuito.value;
@@ -7109,7 +7846,7 @@ async function actualizarSelectoresFormularios() {
     categorias.filter(cat => cat.activo !== false).forEach(cat => {
         checkContainer.innerHTML += `
             <label class="checkbox-label">
-                <input type="checkbox" value="${cat.id}" ${checkedIds.includes(String(cat.id)) ? 'checked' : ''} onchange="actualizarCodigoCompetenciaPorCategoria()">
+                <input type="checkbox" value="${escapeHtml(cat.id)}" ${checkedIds.includes(String(cat.id)) ? 'checked' : ''} onchange="actualizarCodigoCompetenciaPorCategoria()">
                 <span>${escapeHtml(cat.nombre)}</span>
             </label>`;
     });
@@ -7124,7 +7861,7 @@ async function actualizarSelectoresFormularios() {
             staff.filter(persona => persona.activo !== false).forEach(persona => {
                 staffContainer.innerHTML += `
                     <label class="checkbox-label">
-                        <input type="checkbox" value="${persona.id}" ${checkedStaffIds.includes(String(persona.id)) ? 'checked' : ''}>
+                        <input type="checkbox" value="${escapeHtml(persona.id)}" ${checkedStaffIds.includes(String(persona.id)) ? 'checked' : ''}>
                         <span>${escapeHtml(persona.nombre)} ${escapeHtml(persona.apellido)} (${escapeHtml(persona.funcion)})</span>
                     </label>`;
             });
@@ -7247,7 +7984,7 @@ async function actualizarResponsablePorCompetencia(valorPrecargado, nombreLibreP
     const asignadosStaff = staff.filter(s => asignados.has(Number(s.id)));
     let opciones = '<option value="">Seleccione responsable...</option>';
     asignadosStaff.forEach(s => {
-        opciones += `<option value="${s.id}">${escapeHtml(s.nombre)} ${escapeHtml(s.apellido)}</option>`;
+        opciones += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)} ${escapeHtml(s.apellido)}</option>`;
     });
     opciones += '<option value="__OTRO__">Otro responsable...</option>';
 
@@ -7350,12 +8087,12 @@ async function abrirModalGestorCategorias() {
         const div = document.createElement('div');
         div.style.cssText = 'display: flex; justify-content: space-between; align-items: center; padding: 0.75rem; background-color: var(--bg-card); border-radius: 6px;';
         div.innerHTML = `
-            <span style="font-weight: 500;">${cat.nombre}</span>
+            <span style="font-weight: 500;">${escapeHtml(cat.nombre)}</span>
             <div style="display: flex; gap: 0.5rem;">
-                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarCategoriaGasto(${cat.id})" title="Editar">
+                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarCategoriaGasto(${Number(cat.id)})" title="Editar">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
-                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarCategoriaGasto(${cat.id})" title="Eliminar">
+                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarCategoriaGasto(${Number(cat.id)})" title="Eliminar">
                     <i class="fa-solid fa-trash"></i>
                 </button>
             </div>
@@ -7369,7 +8106,7 @@ async function abrirModalGestorCategorias() {
 
 async function guardarCategoriaRapido(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const nombre = document.getElementById('quick-categoria-nombre').value.trim();
     if (!nombre) return;
 
@@ -7380,7 +8117,7 @@ async function guardarCategoriaRapido(e) {
 }
 
 async function editarCategoriaGasto(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const cat = await obtenerPorId('categorias', id);
     if (!cat) return;
     const nuevoNombre = prompt('Editar nombre de categoría:', cat.nombre);
@@ -7393,12 +8130,12 @@ async function editarCategoriaGasto(id) {
 }
 
 async function eliminarCategoriaGasto(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     if (!confirm('¿Eliminar esta categoría de gasto?\n\nNota: Los gastos ya cargados con esta categoría pasarán a "General"')) return;
     
     const gastos = await getTodos('gastos');
     for (const g of gastos) {
-        if (g.categoriaId === String(id)) {
+        if (String(g.categoriaId) === String(id)) {
             g.categoriaId = 'general';
             await guardar('gastos', g);
         }
@@ -7420,12 +8157,12 @@ async function abrirModalGestorConceptos() {
         const div = document.createElement('div');
         div.style.cssText = 'display: flex; justify-content: space-between; align-items: center; padding: 0.75rem; background-color: var(--bg-card); border-radius: 6px;';
         div.innerHTML = `
-            <span style="font-weight: 500;">${conc.nombre}</span>
+            <span style="font-weight: 500;">${escapeHtml(conc.nombre)}</span>
             <div style="display: flex; gap: 0.5rem;">
-                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarConceptoGasto(${conc.id})" title="Editar">
+                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarConceptoGasto(${Number(conc.id)})" title="Editar">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
-                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarConceptoGasto(${conc.id})" title="Eliminar">
+                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarConceptoGasto(${Number(conc.id)})" title="Eliminar">
                     <i class="fa-solid fa-trash"></i>
                 </button>
             </div>
@@ -7439,7 +8176,7 @@ async function abrirModalGestorConceptos() {
 
 async function guardarConceptoRapido(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const nombre = document.getElementById('quick-concepto-nombre').value.trim();
     if (!nombre) return;
 
@@ -7450,7 +8187,7 @@ async function guardarConceptoRapido(e) {
 }
 
 async function editarConceptoGasto(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const conc = await obtenerPorId('conceptos', id);
     if (!conc) return;
     const nuevoNombre = prompt('Editar nombre de concepto:', conc.nombre);
@@ -7463,7 +8200,7 @@ async function editarConceptoGasto(id) {
 }
 
 async function eliminarConceptoGasto(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     if (!confirm('¿Eliminar este concepto de gasto?\n\nNota: Los gastos que usen este concepto quedarán sin concepto.')) return;
 
     const gastos = await getTodos('gastos');
@@ -7507,6 +8244,14 @@ function guardarYConectarFirebase() {
         const config = JSON.parse(configText);
         if (!config.apiKey || !config.projectId) {
             statusEl.innerHTML = '<span style="color: #ff6b6b;">⚠️ El JSON debe contener al menos "apiKey" y "projectId".</span>';
+            return;
+        }
+
+        // Seguridad: solo se acepta el proyecto de Firebase propio de la app.
+        const baseCfg = window.__CDA_FIREBASE_CONFIG__ || null;
+        if (typeof config.projectId !== 'string' || !/^[a-z0-9-]{4,40}$/.test(config.projectId) ||
+            (baseCfg && baseCfg.projectId && config.projectId !== baseCfg.projectId)) {
+            statusEl.innerHTML = '<span style="color: #ff6b6b;">⚠️ El "projectId" no coincide con el proyecto de esta aplicación. Por seguridad no se aceptan otros proyectos.</span>';
             return;
         }
 
@@ -7589,13 +8334,13 @@ function actualizarEstadoFirebaseUI() {
                 const syncResult = window.firebaseSyncResult || { status: 'pending', message: 'Sincronizando...', count: 0 };
                 if (syncResult.status === 'synced') {
                     statusEl.innerHTML = `
-                        <span style="color: #2ed573;">✅ Conectado a Firebase: <strong>${config.projectId}</strong></span>
+                        <span style="color: #2ed573;">✅ Conectado a Firebase: <strong>${escapeHtml(config.projectId)}</strong></span>
                         <br>
                         <small style="color: var(--text-secondary);">📤 ${syncResult.count} registros sincronizados a la nube.</small>
                     `;
                 } else if (syncResult.status === 'error') {
                     statusEl.innerHTML = `
-                        <span style="color: #2ed573;">✅ Conectado a Firebase: <strong>${config.projectId}</strong></span>
+                        <span style="color: #2ed573;">✅ Conectado a Firebase: <strong>${escapeHtml(config.projectId)}</strong></span>
                         <br>
                         <small style="color: #ff9f43;">⚠️ Sincronización inicial: ${syncResult.message}</small>
                         <br>
@@ -7603,7 +8348,7 @@ function actualizarEstadoFirebaseUI() {
                     `;
                 } else {
                     statusEl.innerHTML = `
-                        <span style="color: #2ed573;">✅ Conectado a Firebase: <strong>${config.projectId}</strong></span>
+                        <span style="color: #2ed573;">✅ Conectado a Firebase: <strong>${escapeHtml(config.projectId)}</strong></span>
                         <br>
                         <small style="color: #ff9f43;">⏳ Sincronizando datos locales a la nube...</small>
                     `;
@@ -7672,6 +8417,8 @@ if (localStorage.getItem('runDbSelfTest') === '1') {
 
 let rendicionActual = null;
 let detallesActuales = [];
+let _idsDetalleOriginales = [];   // ids de detalleGastos de la rendición abierta (para borrar filas eliminadas al guardar)
+let _guardandoRendicion = false;  // evita doble envío del guardado de rendición
 let detallesModificados = false;
 let adjuntosTemporales = {};
 
@@ -7737,7 +8484,7 @@ function actualizarResumenUsuarioModal() {
 }
 
 async function listarRendiciones() {
-    if (!puedeEditar() && esSupervisor()) {
+    if (!puedeEditar('ver')) {
         document.getElementById('rendiciones-list-container').innerHTML = '<p style="color:var(--text-secondary);">No tenés acceso a este módulo.</p>';
         return;
     }
@@ -7793,12 +8540,10 @@ async function listarRendiciones() {
 
         const acciones = `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verRendicion(${r.id})" title="Ver detalle" style="min-width:32px;display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-eye"></i></button>
-                ${puedeEditar() ? `
-                <button class="action-btn" onclick="editarRendicion(${r.id})" title="Editar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button class="action-btn" onclick="duplicarRendicionId(${r.id})" title="Duplicar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-copy"></i></button>
-                <button class="action-btn delete" onclick="eliminarRendicion(${r.id})" title="Eliminar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-trash"></i></button>
-                ` : ''}
+                <button class="action-btn" onclick="verRendicion(${Number(r.id)})" title="Ver detalle" style="min-width:32px;display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-eye"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarRendicion(${Number(r.id)})" title="Editar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('crear') ? `<button class="action-btn" onclick="duplicarRendicionId(${Number(r.id)})" title="Duplicar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-copy"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarRendicion(${Number(r.id)})" title="Eliminar" style="display:inline-flex;align-items:center;justify-content:center;"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         `;
 
@@ -7909,21 +8654,21 @@ async function verRendicion(id) {
         <div class="stat-card" style="padding:1rem;">
             <div class="stat-info">
                 <h3 style="font-size:0.85rem;">Competencia</h3>
-                <p style="font-size:1rem;">${comp ? comp.nombre : '-'}<br><small style="color:var(--text-secondary);"><i class="fa-solid fa-hashtag"></i> <span class="blur-readonly" style="font-family:monospace;">${comp && comp.codigo ? comp.codigo : 'SIN CÓDIGO'}</span></small></p>
+                <p style="font-size:1rem;">${comp ? escapeHtml(comp.nombre) : '-'}<br><small style="color:var(--text-secondary);"><i class="fa-solid fa-hashtag"></i> <span class="blur-readonly" style="font-family:monospace;">${comp && comp.codigo ? escapeHtml(comp.codigo) : 'SIN CÓDIGO'}</span></small></p>
             </div>
             <div class="stat-icon"><i class="fa-solid fa-trophy"></i></div>
         </div>
         <div class="stat-card" style="padding:1rem;">
             <div class="stat-info">
                 <h3 style="font-size:0.85rem;">Autódromo</h3>
-                <p style="font-size:1rem;">${circ ? circ.nombre : '-'}</p>
+                <p style="font-size:1rem;">${circ ? escapeHtml(circ.nombre) : '-'}</p>
             </div>
             <div class="stat-icon"><i class="fa-solid fa-map-location-dot"></i></div>
         </div>
         <div class="stat-card" style="padding:1rem;">
             <div class="stat-info">
                 <h3 style="font-size:0.85rem;">Responsable</h3>
-                <p style="font-size:1rem;">${resp ? `${resp.nombre} ${resp.apellido}` : (rendicion.responsableNombre || '-')}</p>
+                <p style="font-size:1rem;">${escapeHtml(resp ? `${resp.nombre} ${resp.apellido}` : (rendicion.responsableNombre || '-'))}</p>
             </div>
             <div class="stat-icon"><i class="fa-solid fa-user"></i></div>
         </div>
@@ -7955,10 +8700,10 @@ async function verRendicion(id) {
     const estadoText = rendicion.estado === 'completo' ? 'Completo' : 'Borrador';
     document.getElementById('ver-rendicion-info').innerHTML = `
         <div><strong>Estado:</strong> <span class="badge ${estadoBadge}">${estadoText}</span></div>
-        <div><strong>Responsable:</strong> ${resp ? `${resp.nombre} ${resp.apellido}` : (rendicion.responsableNombre || '-')}</div>
-        <div><strong>Autódromo:</strong> ${circ ? circ.nombre : '-'}</div>
-        <div><strong>Competencia:</strong> ${comp ? comp.nombre : '-'}</div>
-        <div><strong>Código:</strong> <span class="blur-readonly" style="font-family:monospace;">${comp && comp.codigo ? comp.codigo : 'SIN CÓDIGO'}</span></div>
+        <div><strong>Responsable:</strong> ${escapeHtml(resp ? `${resp.nombre} ${resp.apellido}` : (rendicion.responsableNombre || '-'))}</div>
+        <div><strong>Autódromo:</strong> ${circ ? escapeHtml(circ.nombre) : '-'}</div>
+        <div><strong>Competencia:</strong> ${comp ? escapeHtml(comp.nombre) : '-'}</div>
+        <div><strong>Código:</strong> <span class="blur-readonly" style="font-family:monospace;">${comp && comp.codigo ? escapeHtml(comp.codigo) : 'SIN CÓDIGO'}</span></div>
         <div><strong>Fecha:</strong> ${formatearFechaVisual(rendicion.fecha)}</div>
         <div><strong># Rendición:</strong> ${rendicion.id}</div>
     `;
@@ -8033,7 +8778,7 @@ async function verRendicion(id) {
                           adj.tipoArchivo?.includes('image') ? 'fa-file-image' : 'fa-file';
             card.innerHTML = `
                 <i class="fa-regular ${icono}" style="font-size:1.2rem;color:var(--accent);"></i>
-                <span style="font-size:0.85rem;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${adj.nombre}</span>
+                <span style="font-size:0.85rem;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(adj.nombre)}</span>
             `;
             card.onclick = () => abrirArchivoAdjunto(adj.nombre, adj.archivo);
             adjContainer.appendChild(card);
@@ -8057,7 +8802,7 @@ function verAdjuntosRendicion(index) {
 }
 
 async function nuevaRendicion() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     await cargarSelectoresRendicion();
 
     rendicionActual = {
@@ -8065,7 +8810,7 @@ async function nuevaRendicion() {
         campeonatoId: '',
         autodromoId: '',
         responsableId: '',
-        fecha: new Date().toISOString().split('T')[0],
+        fecha: fechaLocalISO(),
         observaciones: '',
         estado: 'borrador',
         usuarioCreacion: currentUser ? currentUser.id : null,
@@ -8074,6 +8819,7 @@ async function nuevaRendicion() {
         fechaModificacion: new Date().toISOString()
     };
     detallesActuales = [];
+    _idsDetalleOriginales = [];
     detallesModificados = false;
     adjuntosTemporales['modal'] = [];
 
@@ -8100,13 +8846,13 @@ async function cargarSelectoresRendicion() {
     const selComp = document.getElementById('rendicion-competencia');
     const savedComp = selComp.value;
     selComp.innerHTML = '<option value="">Seleccione competencia...</option>';
-    competencias.forEach(c => selComp.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+    competencias.forEach(c => selComp.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selComp.value = savedComp;
 
     const selAuto = document.getElementById('rendicion-autodromo');
     const savedAuto = selAuto.value;
     selAuto.innerHTML = '<option value="">Seleccione autódromo...</option>';
-    circuitos.forEach(c => selAuto.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+    circuitos.forEach(c => selAuto.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selAuto.value = savedAuto;
 
     // El selector de responsable se puebla dinámicamente según el personal asignado a la competencia elegida.
@@ -8122,7 +8868,7 @@ async function cargarSelectoresRendicion() {
                 .map(c => [normalizarNombreCatalogo(c.nombre), c])
         ).values());
         const conceptosOrdenados = conceptosUnicos.sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
-        conceptosOrdenados.forEach(c => selConc.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+        conceptosOrdenados.forEach(c => selConc.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
         // Red de seguridad: re-vincula el disparador de visibilidad (idempotente; cubre el caso
         // de que el onchange inline se perdiera) y, como asignar .value programáticamente NO
         // dispara el evento 'change', resincroniza la tarjeta con el valor restaurado.
@@ -8136,7 +8882,7 @@ async function cargarSelectoresRendicion() {
         const savedProv = selProv.value;
         selProv.innerHTML = '<option value="">Seleccione proveedor...</option>';
         const proveedoresOrdenados = proveedores.slice().sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
-        proveedoresOrdenados.forEach(p => selProv.innerHTML += `<option value="${p.id}">${p.nombre}</option>`);
+        proveedoresOrdenados.forEach(p => selProv.innerHTML += `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nombre)}</option>`);
         selProv.value = savedProv;
     }
 }
@@ -8198,18 +8944,25 @@ function validarRendicion() {
 }
 
 async function guardarRendicion() {
-    if (!puedeEditar()) return;
+    const id = document.getElementById('rendicion-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     if (!validarRendicion()) return;
     await ejecutarGuardadoRendicion('completo', true);
 }
 
 async function guardarRendicionBorrador() {
-    if (!puedeEditar()) return;
+    const id = document.getElementById('rendicion-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     await ejecutarGuardadoRendicion('borrador', true);
 }
 
 async function ejecutarGuardadoRendicion(estado, volverAlListado = false) {
+    if (_guardandoRendicion) return;
+    _guardandoRendicion = true;
+    const botonesGuardar = document.querySelectorAll('#rendicion-editor button[onclick^="guardarRendicion"]');
+    botonesGuardar.forEach(b => { b.disabled = true; });
     let datos = null;
+    let guardadoOk = false;
     try {
         datos = obtenerDatosFormularioRendicion();
         const ahora = new Date().toISOString();
@@ -8237,11 +8990,15 @@ async function ejecutarGuardadoRendicion(estado, volverAlListado = false) {
             const detalle = detallesActuales[i];
             detalle.rendicionId = datos.id;
             detalle.orden = i + 1;
-            detalle.total = Number(detalle.basico || 0) + Number(detalle.iva || 0) +
+            detalle.total = redondear2(Number(detalle.basico || 0) + Number(detalle.iva || 0) +
                 Number(detalle.impuestosInternos || 0) + Number(detalle.percepcionIIBB || 0) +
-                Number(detalle.percepcionIVA || 0) + Number(detalle.otrosImpuestos || 0);
+                Number(detalle.percepcionIVA || 0) + Number(detalle.otrosImpuestos || 0));
 
-            const detalleId = await guardar('detalleGastos', detalle);
+            // Los adjuntos (base64) viven en el store 'adjuntos' (único lector: ver/editar rendición).
+            // NO se embeben en el documento de detalleGastos: un base64 grande lo acercaba al
+            // límite de 1 MiB de Firestore y duplicaba el espacio ocupado en el plan gratuito.
+            const { adjuntos: _adjuntosEmbebidos, ...detalleSinAdjuntos } = detalle;
+            const detalleId = await guardar('detalleGastos', detalleSinAdjuntos);
             detalle.id = Number(detalleId);
 
                 const adjuntosFila = Array.isArray(detalle.adjuntos) ? detalle.adjuntos : [];
@@ -8253,6 +9010,21 @@ async function ejecutarGuardadoRendicion(estado, volverAlListado = false) {
             }
         }
 
+        // Borrar las filas quitadas en el editor (solo tras guardar bien las nuevas/existentes).
+        const idsActuales = new Set(detallesActuales.map(d => Number(d.id)));
+        const idsEliminados = _idsDetalleOriginales.filter(oid => !idsActuales.has(Number(oid)));
+        if (idsEliminados.length) {
+            const todosAdjuntos = await getTodos('adjuntos');
+            for (const oid of idsEliminados) {
+                for (const a of todosAdjuntos.filter(aa => Number(aa.detalleGastoId) === Number(oid))) {
+                    await eliminar('adjuntos', a.id);
+                }
+                await eliminar('detalleGastos', oid);
+            }
+        }
+        _idsDetalleOriginales = detallesActuales.map(d => Number(d.id));
+
+        guardadoOk = true;
         detallesModificados = false;
         document.getElementById('cambios-sin-guardar').style.display = 'none';
 
@@ -8272,14 +9044,16 @@ async function ejecutarGuardadoRendicion(estado, volverAlListado = false) {
         console.error('Error al guardar rendición:', e);
         mostrarToast('Error al guardar la rendición: ' + (e.message || e), 'error');
     } finally {
-        if (volverAlListado) {
+        _guardandoRendicion = false;
+        botonesGuardar.forEach(b => { b.disabled = false; });
+        if (volverAlListado && guardadoOk) {
             cancelarEdicionRendicion();
         }
     }
 }
 
 async function editarRendicion(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     await cargarSelectoresRendicion();
 
     const rendicion = await obtenerPorId('rendiciones', id);
@@ -8290,12 +9064,14 @@ async function editarRendicion(id) {
 
     const todosAdjuntos = await getTodos('adjuntos');
     adjuntosTemporales['modal'] = [];
-    for (let i = 0; i < detallesActuales.length; i++) {
-        const detId = detallesActuales[i].id;
-        detallesActuales[i].adjuntos = todosAdjuntos.filter(a => Number(a.detalleGastoId) === Number(detId));
-    }
+    // Copias: getTodos devuelve referencias del caché; no se les debe asignar el base64.
+    detallesActuales = detallesActuales.map(d => ({
+        ...d,
+        adjuntos: todosAdjuntos.filter(a => Number(a.detalleGastoId) === Number(d.id)).map(a => ({ ...a }))
+    }));
 
     rendicionActual = rendicion;
+    _idsDetalleOriginales = detallesActuales.map(d => Number(d.id)).filter(n => Number.isFinite(n));
     detallesModificados = false;
 
     await llenarFormularioRendicion(rendicion);
@@ -8329,7 +9105,7 @@ function cancelarEdicionRendicion() {
 }
 
 async function eliminarRendicion(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     const confirmado = await mostrarConfirmacion(
         'Eliminar rendición',
         '¿Eliminar esta rendición y todos sus gastos asociados? Esta acción no se puede deshacer.',
@@ -8361,7 +9137,7 @@ async function eliminarRendicion(id) {
 }
 
 async function duplicarRendicionId(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     try {
         const orig = await obtenerPorId('rendiciones', id);
         if (!orig) return;
@@ -8380,12 +9156,14 @@ async function duplicarRendicionId(id) {
 
         const newId = await guardar('rendiciones', nueva);
 
+        // Una sola lectura de adjuntos (antes: una por cada detalle).
+        const adjuntos = await getTodos('adjuntos');
         for (const d of detallesOrig) {
-            const nuevoDet = { ...d };
+            // Sin el base64 embebido de registros viejos: los adjuntos se copian desde el store 'adjuntos'.
+            const { adjuntos: _adjViejos, ...nuevoDet } = d;
             delete nuevoDet.id;
             nuevoDet.rendicionId = Number(newId);
             const detId = await guardar('detalleGastos', nuevoDet);
-            const adjuntos = await getTodos('adjuntos');
             for (const a of adjuntos.filter(aa => Number(aa.detalleGastoId) === Number(d.id))) {
                 const nuevoAdj = { ...a };
                 delete nuevoAdj.id;
@@ -8504,9 +9282,9 @@ function calcularTotalFila(detalle) {
     // REGLA ÚNICA: el total de la fila = Básico + IVA + impuestos, IDÉNTICO al campo
     // TOTAL ($) del formulario. gastoKmDirecto se persiste solo como auditoría y NO suma
     // (era el error conceptual: inflaba el total por encima del TOTAL cargado).
-    return Number(detalle.basico || 0) + Number(detalle.iva || 0) +
+    return redondear2(Number(detalle.basico || 0) + Number(detalle.iva || 0) +
         Number(detalle.impuestosInternos || 0) + Number(detalle.percepcionIIBB || 0) +
-        Number(detalle.percepcionIVA || 0) + Number(detalle.otrosImpuestos || 0);
+        Number(detalle.percepcionIVA || 0) + Number(detalle.otrosImpuestos || 0));
 }
 
 function recalcularTodosLosTotales() {
@@ -8523,6 +9301,13 @@ function recalcularTodosLosTotales() {
         totalGeneral += calcularTotalFila(d);
     });
 
+    totalBasico = redondear2(totalBasico);
+    totalIVA = redondear2(totalIVA);
+    totalImpInternos = redondear2(totalImpInternos);
+    totalIIBB = redondear2(totalIIBB);
+    totalPercepcionIVA = redondear2(totalPercepcionIVA);
+    totalOtros = redondear2(totalOtros);
+    totalGeneral = redondear2(totalGeneral);
     document.getElementById('total-basico').textContent = formatearMoneda(totalBasico);
     document.getElementById('total-iva').textContent = formatearMoneda(totalIVA);
     document.getElementById('total-impuestos-internos').textContent = formatearMoneda(totalImpInternos);
@@ -8609,7 +9394,7 @@ async function agregarFilaGasto() {
         document.getElementById('detalle-proveedor').value = '';
         document.getElementById('detalle-tipo-comprobante').value = '';
         document.getElementById('detalle-numero-comprobante').value = '';
-        document.getElementById('detalle-fecha').value = new Date().toISOString().split('T')[0];
+        document.getElementById('detalle-fecha').value = fechaLocalISO();
         document.getElementById('detalle-concepto').value = '';
         document.getElementById('detalle-descripcion').value = '';
         document.getElementById('detalle-basico').value = '';
@@ -8930,7 +9715,7 @@ function recalcularTarjetaCombustible(opciones = {}) {
 
 async function guardarDetalleGastoForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar(filaEditandoIndex >= 0 ? 'editar' : 'crear')) return;
 
     const conceptoId = document.getElementById('detalle-concepto').value;
     const proveedorId = document.getElementById('detalle-proveedor').value;
@@ -9085,6 +9870,14 @@ function duplicarFilaGasto(index) {
     if (!original) return;
     const copia = { ...original };
     delete copia.id;
+    // No compartir adjuntos con la fila original: copias sin id (se crean como nuevos al guardar)
+    // y sin detalleGastoId (se reasigna en ejecutarGuardadoRendicion).
+    copia.adjuntos = (Array.isArray(original.adjuntos) ? original.adjuntos : []).map(a => {
+        const c = { ...a };
+        delete c.id;
+        delete c.detalleGastoId;
+        return c;
+    });
     detallesActuales.splice(index + 1, 0, copia);
     adjuntosTemporales['modal'] = [];
     marcarDetallesModificados();
@@ -9113,7 +9906,17 @@ function agregarAdjuntoADetalle() {
     const files = fileInput.files;
     if (!files || files.length === 0) { mostrarToast('Seleccioná al menos un archivo.', 'warning'); return; }
 
+    // Cada adjunto es un documento de Firestore con el archivo en base64 (~1.37x). Un documento
+    // no puede pasar de 1 MiB y, si lo supera, la escritura falla en silencio: se rechaza antes.
+    const MAX_ADJUNTO_BYTES = 700 * 1024;
     for (const file of files) {
+        if (file.size > MAX_ADJUNTO_BYTES) {
+            mostrarToast(
+                `"${file.name}" pesa ${(file.size / 1024).toFixed(0)} KB y el máximo permitido es ${MAX_ADJUNTO_BYTES / 1024} KB. Reducilo o comprimilo antes de adjuntarlo.`,
+                'error'
+            );
+            continue;
+        }
         const reader = new FileReader();
         reader.onload = function(e) {
             const adj = {
@@ -9173,8 +9976,10 @@ function abrirArchivoAdjunto(nombre, archivoData) {
     try {
         // Validar que sea un data URL seguro (solo tipos permitidos)
         const tiposPermitidos = ['image/', 'application/pdf', 'text/plain', 'text/csv', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument', 'application/msword', 'application/zip', 'application/xml', 'text/xml'];
-        const esDataUrl = archivoData.startsWith('data:');
-        const esSeguro = esDataUrl && tiposPermitidos.some(t => archivoData.startsWith('data:' + t));
+        const matchDataUrl = /^data:([a-z0-9.+\-\/]+)(;[a-z0-9=.+\-]+)*;base64,[A-Za-z0-9+\/=]+$/i.exec(String(archivoData));
+        const esDataUrl = !!matchDataUrl;
+        const mimeValidado = matchDataUrl ? matchDataUrl[1].toLowerCase() : '';
+        const esSeguro = esDataUrl && mimeValidado !== 'image/svg+xml' && tiposPermitidos.some(t => mimeValidado.startsWith(t));
         
         if (!esSeguro) {
             mostrarToast('Tipo de archivo no permitido para visualización.', 'error');
@@ -9185,11 +9990,11 @@ function abrirArchivoAdjunto(nombre, archivoData) {
         if (!win) { mostrarToast('El navegador bloqueó la ventana emergente.', 'error'); return; }
         
         if (esDataUrl) {
-            const mimeType = archivoData.split(';')[0].split(':')[1] || 'application/octet-stream';
+            const mimeType = escapeHtml(mimeValidado || 'application/octet-stream');
             // Escapar el nombre para evitar inyección HTML
             const nombreSeguro = escapeHtml(nombre);
             win.document.write(`<html><head><title>${nombreSeguro}</title></head><body style="margin:0;display:flex;justify-content:center;align-items:center;height:100vh;background:#f0f0f0;">
-                <embed src="${archivoData}" style="width:100%;height:100%;border:none;" type="${mimeType}">
+                <embed src="${escapeHtml(archivoData)}" style="width:100%;height:100%;border:none;" type="${mimeType}">
                 </body></html>`);
             win.document.title = nombre;
         } else {
@@ -9253,12 +10058,12 @@ async function abrirModalGestorProveedores() {
         const div = document.createElement('div');
         div.style.cssText = 'display: flex; justify-content: space-between; align-items: center; padding: 0.75rem; background-color: var(--bg-card); border-radius: 6px;';
         div.innerHTML = `
-            <span style="font-weight: 500;">${prov.nombre} ${prov.cuit ? '('+prov.cuit+')' : ''}</span>
+            <span style="font-weight: 500;">${escapeHtml(prov.nombre)} ${prov.cuit ? '('+escapeHtml(prov.cuit)+')' : ''}</span>
             <div style="display: flex; gap: 0.5rem;">
-                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarProveedorModal(${prov.id})" title="Editar">
+                <button type="button" class="action-btn" style="padding: 0.25rem 0.5rem;" onclick="editarProveedorModal(${Number(prov.id)})" title="Editar">
                     <i class="fa-solid fa-pen-to-square"></i>
                 </button>
-                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarProveedorModal(${prov.id})" title="Eliminar">
+                <button type="button" class="action-btn delete" style="padding: 0.25rem 0.5rem;" onclick="eliminarProveedorModal(${Number(prov.id)})" title="Eliminar">
                     <i class="fa-solid fa-trash"></i>
                 </button>
             </div>
@@ -9272,7 +10077,7 @@ async function abrirModalGestorProveedores() {
 
 async function guardarProveedorRapidoModal(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const nombre = document.getElementById('quick-proveedor-nombre').value.trim();
     if (!nombre) return;
     await guardar('proveedores', { nombre });
@@ -9282,7 +10087,7 @@ async function guardarProveedorRapidoModal(e) {
 }
 
 async function editarProveedorModal(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const prov = await obtenerPorId('proveedores', id);
     if (!prov) return;
     const nuevoNombre = prompt('Editar nombre del proveedor:', prov.nombre);
@@ -9296,7 +10101,7 @@ async function editarProveedorModal(id) {
 }
 
 async function eliminarProveedorModal(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     if (!confirm('¿Eliminar este proveedor permanentemente?')) return;
     const detalles = await getTodos('detalleGastos');
     if (detalles.some(d => Number(d.proveedorId) === Number(id))) {
@@ -9551,7 +10356,7 @@ function normalizarUbicacionesArticuloV9(art, ubicaciones) {
             : null) || deposito;
 
         const cantidadRaw = Number(fila.cantidad ?? fila.stock ?? fila.total ?? 0);
-        const cantidad = Number.isFinite(cantidadRaw) ? Math.max(0, cantidadRaw) : 0;
+        const cantidad = Number.isFinite(cantidadRaw) ? cantidadRaw : 0;
         if (!ubicacion) return { ...fila, cantidad };
 
         const normalizada = {
@@ -9564,10 +10369,10 @@ function normalizarUbicacionesArticuloV9(art, ubicaciones) {
 
         if (Number(fila.ubicacionId) !== Number(normalizada.ubicacionId)
             || cantidadRaw !== Number(fila.cantidad ?? fila.stock ?? fila.total ?? 0)
-            || cantidad < 0) {
+            || !Number.isFinite(cantidadRaw)) {
             reparada = true;
         }
-        return cantidad > 0 ? normalizada : null;
+        return cantidad !== 0 ? normalizada : null;
     }).filter(Boolean);
 
     return { filas, reparada };
@@ -9583,7 +10388,7 @@ function construirDesgloseStockV9(art, articuloTalles, ubicaciones) {
     const mapa = new Map();
     for (const fila of normalizadas) {
         if (!fila) continue;
-        const cant = Math.max(0, Number(fila.cantidad || 0));
+        const cant = Number(fila.cantidad || 0);
         if (!cant) continue;
         const nombre = nombreDe(fila.ubicacionId) || 'Depósito Central';
         mapa.set(nombre, (mapa.get(nombre) || 0) + cant);
@@ -9806,7 +10611,9 @@ async function renderDashboardInventario() {
         }
     });
 
-    const ultimosMov = movimientos.sort((a, b) => new Date(b.fecha || 0) - new Date(a.fecha || 0)).slice(0, 10);
+    // Copia antes de ordenar: no se debe reordenar el array del caché.
+    const ultimosMov = [...movimientos].sort((a, b) => new Date(b.fecha || 0) - new Date(a.fecha || 0)).slice(0, 10);
+    const articulosPorId = new Map(articulos.map(a => [Number(a.id), a]));
     const container = document.getElementById('inv-ultimos-movimientos');
     container.innerHTML = '';
     if (ultimosMov.length === 0) {
@@ -9814,7 +10621,7 @@ async function renderDashboardInventario() {
         return;
     }
     for (const mov of ultimosMov) {
-        const art = await obtenerPorId('articulos', Number(mov.articuloId));
+        const art = articulosPorId.get(Number(mov.articuloId));
         const artName = art ? art.nombre : 'ID: ' + mov.articuloId;
         const c = categorizarMovimientoV9(mov);
         const item = document.createElement('div');
@@ -9823,7 +10630,7 @@ async function renderDashboardInventario() {
             <div class="mov-icon"><i class="fa-solid ${c.icono}"></i></div>
             <div class="mov-info">
                 <div class="mov-title">${escapeHtml(artName)}</div>
-                <div class="mov-meta">${c.label} • ${escapeHtml(mov.motivo || '')} • ${formatearFechaVisual(mov.fecha)}</div>
+                <div class="mov-meta">${escapeHtml(c.label)} • ${escapeHtml(mov.motivo || '')} • ${formatearFechaVisual(mov.fecha)}</div>
             </div>
             <div class="mov-qty">${c.signo}${c.cantidad}</div>
         `;
@@ -9850,12 +10657,38 @@ function calcularStockArticulo(art, articuloTalles) {
     return Number(art.stockUnico || 0);
 }
 
+function calcularStockVisibleArticuloV9(art, articuloTalles, categorias, ubicaciones, movimientos) {
+    const stockTotal = calcularStockArticulo(art, articuloTalles);
+    const bodega = (ubicaciones || []).find(u => String(u.nombre).trim().toLowerCase() === 'depósito central')
+        || (ubicaciones || []).find(u => String(u.nombre).trim().toLowerCase().includes('depósito'));
+    let articuloParaStock = art;
+    if ((!Array.isArray(art.ubicaciones) || art.ubicaciones.length === 0)
+        && !art.controlaTalles && bodega && movimientos.length > 0) {
+        const reconstruidas = reconstruirUbicacionesDesdeMovimientosV9(
+            art,
+            movimientos,
+            ubicaciones || [],
+            Number(bodega.id)
+        );
+        if (reconstruidas) articuloParaStock = { ...art, ubicaciones: reconstruidas };
+    }
+    const filas = normalizarUbicacionesArticuloV9(articuloParaStock, ubicaciones).filas;
+    if (filas.length === 0) return stockTotal;
+    if (tipoBienEfectivoV9(art, categorias) === 'bien_uso') {
+        return filas.reduce((s, fila) => s + Number(fila.cantidad || 0), 0);
+    }
+    if (!bodega) return stockTotal;
+    return filas
+        .filter(fila => Number(fila.ubicacionId) === Number(bodega.id))
+        .reduce((s, fila) => s + Number(fila.cantidad || 0), 0);
+}
+
 
 function contarArticulosSinStock(articulos, articuloTalles) {
     return articulos.filter(art => {
         if (art.activo === false) return false;
         const stock = calcularStockArticulo(art, articuloTalles);
-        return stock === 0;
+        return stock <= 0;
     }).length;
 }
 
@@ -9886,10 +10719,10 @@ async function listarArticulos() {
         if (filtroEstado === 'activos' && a.activo === false) return false;
         if (filtroEstado === 'inactivos' && a.activo !== false) return false;
 
-        const stock = articuloTalles.filter(at => Number(at.articuloId) === Number(a.id)).reduce((s, t) => s + Number(t.stock || 0), 0) + Number(a.stockUnico || 0);
-        if (filtroStock === 'bajo' && (stock > (a.stockMinimo || 0) || stock === 0)) return false;
+        const stock = calcularStockVisibleArticuloV9(a, articuloTalles, categorias, ubicaciones, movimientosInventario);
+        if (filtroStock === 'bajo' && (stock > (a.stockMinimo || 0) || stock <= 0)) return false;
         if (filtroStock === 'sin' && stock > 0) return false;
-        if (filtroStock === 'con' && stock === 0) return false;
+        if (filtroStock === 'con' && stock <= 0) return false;
 
         if (buscador) {
             const buscaEn = `${a.codigo} ${a.nombre} ${a.marca || ''} ${a.modelo || ''} ${a.color || ''}`.toLowerCase();
@@ -10047,17 +10880,17 @@ async function listarArticulos() {
             stockCellHtml = `<span class="stock-badge ${stockBadge}" title="${esBienUso ? 'Total de unidades del bien en todas las ubicaciones' : 'Unidades disponibles'}"><i class="fa-solid fa-cube"></i> ${stock}</span>`;
         }
 
-        const acciones = puedeEditar() ? `
+        const acciones = puedeEditar('editar') || puedeEditar('crear') || puedeEditar('eliminar') ? `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verArticulo(${art.id})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
-                <button class="action-btn" onclick="editarArticulo(${art.id})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button class="action-btn" onclick="duplicarArticulo(${art.id})" title="Duplicar"><i class="fa-solid fa-copy"></i></button>
-                ${esAdmin() ? `<button class="action-btn" onclick="abrirAjusteStockAdmin(${art.id})" title="Ajustar Stock (solo Administrador)"><i class="fa-solid fa-sliders"></i></button>` : ''}
-                ${esAdmin() ? `<button class="action-btn delete" onclick="eliminarArticulo(${art.id})" title="Eliminar (solo Administrador)"><i class="fa-solid fa-trash"></i></button>` : ''}
+                <button class="action-btn" onclick="verArticulo(${Number(art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarArticulo(${Number(art.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('crear') ? `<button class="action-btn" onclick="duplicarArticulo(${Number(art.id)})" title="Duplicar"><i class="fa-solid fa-copy"></i></button>` : ''}
+                ${esAdmin() ? `<button class="action-btn" onclick="abrirAjusteStockAdmin(${Number(art.id)})" title="Ajustar Stock (solo Administrador)"><i class="fa-solid fa-sliders"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarArticulo(${Number(art.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : `
             <td style="text-align:right;white-space:nowrap;">
-                <button class="action-btn" onclick="verArticulo(${art.id})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
+                <button class="action-btn" onclick="verArticulo(${Number(art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>
             </td>
         `;
 
@@ -10087,7 +10920,7 @@ async function listarArticulos() {
               <td><span class="stock-badge ${stockFallback === 0 ? 'stock-out' : 'stock-ok'}"><i class="fa-solid fa-cube"></i> ${stockFallback}</span></td>
               <td><span class="badge ${activoFb ? 'badge-active' : 'badge-inactive'}">${activoFb ? 'Activo' : 'Inactivo'}</span></td>
               <td>-</td>
-              <td style="text-align:right;"><button class="action-btn" onclick="verArticulo(${art && art.id})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button></td>
+              <td style="text-align:right;"><button class="action-btn" onclick="verArticulo(${Number(art && art.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button></td>
           `;
           tbody.appendChild(trFb);
       }
@@ -10096,7 +10929,7 @@ async function listarArticulos() {
     const selectCat = document.getElementById('filtro-articulo-categoria');
     const savedCat = selectCat.value;
     selectCat.innerHTML = '<option value="todas">Todas</option>';
-    categorias.forEach(c => selectCat.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+    categorias.forEach(c => selectCat.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selectCat.value = savedCat;
 }
 
@@ -10125,7 +10958,7 @@ async function verArticulo(id) {
         stock = tallesArt.reduce((s, t) => s + Number(t.stock || 0), 0);
         stockDetalle = tallesArt.map(t => {
             const talle = talles.find(tl => tl.id === Number(t.talleId));
-            return `${talle ? talle.nombre : '?'}: ${t.stock}`;
+            return `${escapeHtml(talle ? talle.nombre : '?')}: ${t.stock}`;
         }).join(', ') || 'Sin stock por talle';
     } else {
         stock = Number(art.stockUnico || 0);
@@ -10193,7 +11026,7 @@ async function verArticulo(id) {
         document.getElementById('ver-art-stock').innerHTML = (tallesArt.length > 0 ? 
             `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.75rem;">${tallesArt.map(t => {
                 const talle = talles.find(tl => tl.id === Number(t.talleId));
-                return `<div style="background:var(--bg-secondary);padding:0.75rem;border-radius:6px;text-align:center;"><div style="font-size:0.85rem;color:var(--text-secondary);">${talle ? talle.nombre : '?'}</div><div style="font-size:1.3rem;font-weight:700;color:var(--accent-blue);">${t.stock || 0}</div></div>`;
+                return `<div style="background:var(--bg-secondary);padding:0.75rem;border-radius:6px;text-align:center;"><div style="font-size:0.85rem;color:var(--text-secondary);">${escapeHtml(talle ? talle.nombre : '?')}</div><div style="font-size:1.3rem;font-weight:700;color:var(--accent-blue);">${t.stock || 0}</div></div>`;
             }).join('')}</div>` : '<span style="color:var(--text-secondary);">Sin stock configurado por talle.</span>') + stockUbiHtml;
     } else {
         document.getElementById('ver-art-stock').innerHTML = `<span style="font-weight:700;font-size:1.4rem;color:var(--accent);">${stock}</span> <span style="color:var(--text-secondary);">unidades en stock</span>` + stockUbiHtml;
@@ -10229,7 +11062,7 @@ async function verArticulo(id) {
 }
 
 async function openModalArticulo() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     await cargarSelectoresArticulo();
     document.getElementById('form-articulo').reset();
     document.getElementById('articulo-id').value = '';
@@ -10238,6 +11071,8 @@ async function openModalArticulo() {
     if (tipoBienInfo) tipoBienInfo.style.display = 'none';
     document.getElementById('articulo-modal-title').textContent = 'Nuevo Artículo';
     document.getElementById('seccion-talles-articulo').style.display = 'none';
+    const ayudaStockTalles = document.querySelector('#seccion-talles-articulo small');
+    if (ayudaStockTalles) ayudaStockTalles.textContent = ' (Ingresá el stock inicial para cada talle)';
     document.getElementById('seccion-stock-unico').style.display = 'none';
     document.getElementById('articulo-stock-inicial').value = '0';
     document.getElementById('articulo-stock-inicial').disabled = false;
@@ -10254,7 +11089,7 @@ async function openModalArticulo() {
 }
 
 async function editarArticulo(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const art = await obtenerPorId('articulos', id);
     if (!art) return;
     await cargarSelectoresArticulo();
@@ -10298,6 +11133,8 @@ async function editarArticulo(id) {
     await onCambioCategoriaArticulo();
 
     if (art.controlaTalles) {
+        const ayudaStockTalles = document.querySelector('#seccion-talles-articulo small');
+        if (ayudaStockTalles) ayudaStockTalles.textContent = ' (El stock existente se modifica desde Movimientos de Inventario)';
         const tallesArt = await getTodos('articuloTalles');
         const tallesFiltrados = tallesArt.filter(at => Number(at.articuloId) === Number(art.id));
         const sizeInputs = document.querySelectorAll('.size-input');
@@ -10305,6 +11142,8 @@ async function editarArticulo(id) {
             const talleId = Number(inp.dataset.talleId);
             const match = tallesFiltrados.find(t => Number(t.talleId) === talleId);
             inp.value = match ? match.stock : 0;
+            inp.disabled = true;
+            inp.title = 'El stock por talle se modifica desde Movimientos de Inventario.';
         });
     } else if (Array.isArray(art.ubicaciones) && art.ubicaciones.length > 0) {
         // Con inventario por ubicación, el stock se gestiona por MOVIMIENTOS: el input queda
@@ -10339,7 +11178,7 @@ async function cargarSelectoresArticulo() {
     }
     const savedCat = selCat.value;
     selCat.innerHTML = '<option value="">Seleccione...</option>';
-    categorias.forEach(c => selCat.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+    categorias.forEach(c => selCat.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selCat.value = savedCat;
 
     const selSub = document.getElementById('articulo-subcategoria');
@@ -10347,14 +11186,14 @@ async function cargarSelectoresArticulo() {
     const catId = Number(selCat.value);
     selSub.innerHTML = '<option value="">Sin subcategoría</option>';
     subcategorias.filter(s => Number(s.categoriaId) === catId).forEach(s => {
-        selSub.innerHTML += `<option value="${s.id}">${s.nombre}</option>`;
+        selSub.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)}</option>`;
     });
     selSub.value = savedSub;
 
     const selProv = document.getElementById('articulo-proveedor');
     const savedProv = selProv.value;
     selProv.innerHTML = '<option value="">Seleccione...</option>';
-    proveedores.forEach(p => selProv.innerHTML += `<option value="${p.id}">${p.nombre}</option>`);
+    proveedores.forEach(p => selProv.innerHTML += `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nombre)}</option>`);
     selProv.value = savedProv;
 }
 
@@ -10392,7 +11231,7 @@ async function onCambioCategoriaArticulo() {
     const savedSub = selSub.value;
     selSub.innerHTML = '<option value="">Sin subcategoría</option>';
     subcategorias.filter(s => Number(s.categoriaId) === Number(catId)).forEach(s => {
-        selSub.innerHTML += `<option value="${s.id}">${s.nombre}</option>`;
+        selSub.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)}</option>`;
     });
     selSub.value = savedSub;
 
@@ -10422,6 +11261,7 @@ async function obtenerUbicacionesActivas() {
 
 // Abre el mini-modal de gestión de ubicaciones
 async function abrirModalGestionarSectores() {
+    if (!puedeEditar('crear') && !puedeEditar('eliminar')) return;
     await renderizarListaSectores();
     openModal('modal-gestionar-sectores');
 }
@@ -10480,14 +11320,16 @@ async function renderizarListaSectores() {
         btnWrap.appendChild(btnToggle);
 
         const btnEliminar = document.createElement('button');
-        btnEliminar.type = 'button';
-        btnEliminar.className = 'action-btn delete';
-        btnEliminar.title = 'Eliminar ubicación';
-        btnEliminar.innerHTML = '<i class="fa-solid fa-trash"></i>';
-        btnEliminar.onclick = () => eliminarSector(u.id);
+        if (puedeEditar('eliminar')) {
+            btnEliminar.type = 'button';
+            btnEliminar.className = 'action-btn delete';
+            btnEliminar.title = 'Eliminar ubicación';
+            btnEliminar.innerHTML = '<i class="fa-solid fa-trash"></i>';
+            btnEliminar.onclick = () => eliminarSector(u.id);
+            btnWrap.appendChild(btnEliminar);
+        }
 
         div.appendChild(spanWrap);
-        btnWrap.appendChild(btnEliminar);
         div.appendChild(btnWrap);
         container.appendChild(div);
     }
@@ -10495,6 +11337,7 @@ async function renderizarListaSectores() {
 
 // Agrega una nueva ubicación desde el campo de texto del mini-modal
 async function agregarNuevoSector() {
+    if (!puedeEditar('crear')) return;
     const input = document.getElementById('nuevo-sector-nombre');
     if (!input) return;
 
@@ -10507,7 +11350,19 @@ async function agregarNuevoSector() {
         return;
     }
 
-    await guardar('ubicacionesInventario', { nombre, tipo: inferirTipoUbicacionV9(nombre), activo: true });
+    try {
+        const idNuevaUbicacion = await guardar('ubicacionesInventario', { nombre, tipo: inferirTipoUbicacionV9(nombre), activo: true });
+        if (idNuevaUbicacion === null || idNuevaUbicacion === undefined || !Number.isFinite(Number(idNuevaUbicacion))) {
+            mostrarToast('No se pudo guardar la ubicación.', 'error');
+            return;
+        }
+    } catch (error) {
+        const detalle = error && error.message ? error.message : String(error);
+        mostrarToast(detalle.includes('ConstraintError')
+            ? 'Ya existe una ubicación con ese nombre.'
+            : `No se pudo guardar la ubicación: ${detalle}`, 'error');
+        return;
+    }
     invalidarCache('ubicacionesInventario');
     input.value = '';
     await renderizarListaSectores();
@@ -10527,9 +11382,25 @@ async function agregarNuevoSector() {
 
 // Elimina una ubicación del catálogo (los movimientos conservan el nombre en snapshot)
 async function eliminarSector(id) {
+    if (!puedeEditar('eliminar')) return;
     const catalogo = await getTodos('ubicacionesInventario');
     const u = catalogo.find(x => Number(x.id) === Number(id));
     if (!u) return;
+    const [articulos, articuloTalles] = await Promise.all([
+        getTodos('articulos'),
+        getTodos('articuloTalles')
+    ]);
+    const tieneStock = articulos.some(art => {
+        if (Array.isArray(art.ubicaciones) && art.ubicaciones.length > 0) {
+            return art.ubicaciones.some(f => Number(f.ubicacionId) === Number(id) && Number(f.cantidad || 0) !== 0);
+        }
+        return String(art.sector || '').trim().toLowerCase() === String(u.nombre || '').trim().toLowerCase()
+            && calcularStockArticulo(art, articuloTalles) !== 0;
+    });
+    if (tieneStock) {
+        mostrarToast('No se puede eliminar una ubicación que todavía tiene stock asociado. Transferí o ajustá ese stock primero.', 'error');
+        return;
+    }
     if (!(await mostrarConfirmacion('Eliminar ubicación', `¿Eliminar "${u.nombre}"? El historial de movimientos conserva el nombre.`))) return;
     await eliminar('ubicacionesInventario', Number(id));
     invalidarCache('ubicacionesInventario');
@@ -10630,7 +11501,7 @@ async function renderizarSizeMatrix() {
         const item = document.createElement('div');
         item.className = 'size-matrix-item';
         item.innerHTML = `
-            <span class="size-label">${t.nombre}</span>
+            <span class="size-label">${escapeHtml(t.nombre)}</span>
             <input type="number" class="size-input" data-talle-id="${t.id}" min="0" value="0" placeholder="0">
         `;
         container.appendChild(item);
@@ -10669,12 +11540,14 @@ function eliminarImagenArticulo(idx) {
 
 async function guardarArticuloForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
-
     const id = document.getElementById('articulo-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
+
     const codigo = document.getElementById('articulo-codigo').value.trim();
+    const nombreArticulo = document.getElementById('articulo-nombre').value.trim();
     const catId = document.getElementById('articulo-categoria').value;
 
+    if (!codigo || !nombreArticulo) { mostrarToast('Completá el código y el nombre del artículo.', 'error'); return; }
     if (!catId) { mostrarToast('Debe seleccionar una categoría.', 'error'); return; }
 
     const todos = await getTodos('articulos');
@@ -10683,6 +11556,28 @@ async function guardarArticuloForm(e) {
 
     const cat = await obtenerPorId('categoriasInventario', Number(catId));
     const controlaTalles = cat && cat.controlaTalles;
+    const stockMinimo = Number(document.getElementById('articulo-stock-minimo').value);
+    if (!Number.isFinite(stockMinimo) || stockMinimo < 0) {
+        mostrarToast('El stock mínimo debe ser un número mayor o igual a cero.', 'error');
+        return;
+    }
+
+    const stockInicialTalles = [];
+    if (controlaTalles && !id) {
+        for (const inp of document.querySelectorAll('.size-input')) {
+            const cantidad = Number(inp.value);
+            if (!Number.isFinite(cantidad) || cantidad < 0) {
+                mostrarToast('El stock inicial por talle debe ser un número mayor o igual a cero.', 'error');
+                return;
+            }
+            stockInicialTalles.push({ talleId: Number(inp.dataset.talleId), stock: cantidad });
+        }
+    }
+    const stockInicialUnico = controlaTalles ? 0 : Number(document.getElementById('articulo-stock-inicial').value);
+    if (!controlaTalles && (!Number.isFinite(stockInicialUnico) || stockInicialUnico < 0)) {
+        mostrarToast('El stock inicial debe ser un número mayor o igual a cero.', 'error');
+        return;
+    }
 
     // ===== HERENCIA AUTOMÁTICA DEL TIPO DE BIEN =====
     // El artículo hereda el Tipo de Bien de su categoría padre.
@@ -10698,14 +11593,14 @@ async function guardarArticuloForm(e) {
 
     const articulo = {
         codigo,
-        nombre: document.getElementById('articulo-nombre').value.trim(),
+        nombre: nombreArticulo,
         descripcion: document.getElementById('articulo-descripcion').value.trim(),
         categoriaId: Number(catId),
         subcategoriaId: document.getElementById('articulo-subcategoria').value || null,
         marca: document.getElementById('articulo-marca').value.trim(),
         modelo: document.getElementById('articulo-modelo').value.trim(),
         color: document.getElementById('articulo-color').value.trim(),
-        stockMinimo: Number(document.getElementById('articulo-stock-minimo').value) || 0,
+        stockMinimo,
         proveedorId: document.getElementById('articulo-proveedor').value || null,
         comprobante: document.getElementById('articulo-comprobante').value.trim(),
         sector: document.getElementById('articulo-sector').value || null,
@@ -10714,7 +11609,7 @@ async function guardarArticuloForm(e) {
         tipoBien: tipoBienHeredado,
         controlaTalles,
         activo: document.getElementById('articulo-estado').value === 'true',
-        stockUnico: controlaTalles ? 0 : (Number(document.getElementById('articulo-stock-inicial').value) || 0),
+        stockUnico: controlaTalles ? stockInicialTalles.reduce((s, t) => s + t.stock, 0) : stockInicialUnico,
         usuarioCreacion: currentUser ? currentUser.id : null,
         usuarioModificacion: currentUser ? currentUser.id : null,
         fechaCreacion: new Date().toISOString(),
@@ -10726,6 +11621,10 @@ async function guardarArticuloForm(e) {
         articulo.id = Number(id);
         const orig = await obtenerPorId('articulos', Number(id));
         if (orig) {
+            if (Boolean(orig.controlaTalles) !== Boolean(controlaTalles)) {
+                mostrarToast('No se puede cambiar el control de talles de un artículo existente; creá un artículo nuevo para cambiar su estructura de stock.', 'error');
+                return;
+            }
             articulo.usuarioCreacion = orig.usuarioCreacion;
             articulo.fechaCreacion = orig.fechaCreacion;
             // CONSERVACIÓN DEL INVENTARIO FÍSICO: la edición NUNCA puede destruir el desglose
@@ -10734,7 +11633,11 @@ async function guardarArticuloForm(e) {
             // El stock real vive en ubicaciones[]: si existe, el total se DERIVA de ella y el
             // input "stock inicial" es solo informativo (los cambios de stock se hacen con
             // movimientos: Ingreso / Consumo / Ajuste).
-            if (Array.isArray(orig.ubicaciones) && orig.ubicaciones.length > 0 && !controlaTalles) {
+            if (controlaTalles && Array.isArray(orig.ubicaciones) && orig.ubicaciones.length > 0) {
+                articulo.stockUnico = orig.ubicaciones.reduce((s, f) => s + Number(f.cantidad || 0), 0);
+            } else if (controlaTalles) {
+                articulo.stockUnico = Number(orig.stockUnico || 0);
+            } else if (Array.isArray(orig.ubicaciones) && orig.ubicaciones.length > 0) {
                 articulo.stockUnico = orig.ubicaciones.reduce((s, f) => s + Number(f.cantidad || 0), 0);
             }
             sectorAnteriorV9 = orig.sector || null;
@@ -10747,9 +11650,18 @@ async function guardarArticuloForm(e) {
             const idBodegaV9 = await resolverUbicacionV9('Depósito Central');
             articulo.ubicaciones = [{ id: Date.now(), ubicacionId: Number(idBodegaV9), talleId: null, cantidad: stockInicialV9 }];
         }
+    } else if (stockInicialTalles.some(t => t.stock > 0)) {
+        const idBodegaV9 = await resolverUbicacionV9('Depósito Central');
+        articulo.ubicaciones = stockInicialTalles
+            .filter(t => t.stock > 0)
+            .map((t, i) => ({ id: Date.now() + i, ubicacionId: Number(idBodegaV9), talleId: t.talleId, cantidad: t.stock }));
     }
 
     const savedId = await guardar('articulos', articulo);
+    if (savedId === null || savedId === undefined || !Number.isFinite(Number(savedId))) {
+        mostrarToast('No se pudo guardar el artículo.', 'error');
+        return;
+    }
     articulo.id = Number(savedId);
 
     // ===== CAMBIO DE SECTOR ASIGNADO → TRANSFERENCIA INTERNA NO DESTRUCTIVA =====
@@ -10782,23 +11694,35 @@ async function guardarArticuloForm(e) {
         }
     }
 
-    if (controlaTalles) {
-        const sizeInputs = document.querySelectorAll('.size-input');
-        for (const inp of sizeInputs) {
-            const talleId = Number(inp.dataset.talleId);
-            const stock = Number(inp.value) || 0;
-            const existentes = await getTodos('articuloTalles');
-            const existente = existentes.find(at => Number(at.articuloId) === Number(articulo.id) && Number(at.talleId) === talleId);
-            if (existente) {
-                if (stock > 0) {
-                    existente.stock = stock;
-                    await guardar('articuloTalles', existente);
-                } else {
-                    await eliminar('articuloTalles', existente.id);
+    if (controlaTalles && !id) {
+        const tallesGuardados = [];
+        try {
+            for (const talle of stockInicialTalles) {
+                if (talle.stock <= 0) continue;
+                const talleArtId = await guardar('articuloTalles', {
+                    articuloId: articulo.id,
+                    talleId: talle.talleId,
+                    stock: talle.stock
+                });
+                if (talleArtId === null || talleArtId === undefined || !Number.isFinite(Number(talleArtId))) {
+                    throw new Error(`No se pudo guardar el stock inicial del talle ${talle.talleId}.`);
                 }
-            } else if (stock > 0) {
-                await guardar('articuloTalles', { articuloId: articulo.id, talleId, stock });
+                tallesGuardados.push(Number(talleArtId));
             }
+        } catch (error) {
+            let limpiezaCompleta = true;
+            for (const talleArtId of tallesGuardados.reverse()) {
+                try { await eliminar('articuloTalles', talleArtId); }
+                catch (errorLimpieza) { limpiezaCompleta = false; console.error('No se pudo limpiar el stock por talle incompleto:', errorLimpieza); }
+            }
+            try { await eliminar('articulos', articulo.id); }
+            catch (errorLimpieza) { limpiezaCompleta = false; console.error('No se pudo limpiar el artículo con stock inicial incompleto:', errorLimpieza); }
+            invalidarCache('articulos');
+            invalidarCache('articuloTalles');
+            mostrarToast(limpiezaCompleta
+                ? `No se pudo completar el stock inicial; se limpiaron el artículo y sus talles. ${error.message}`
+                : `Falló el alta inicial y también su limpieza. Verificá el artículo y sus talles. ${error.message}`, 'error');
+            return;
         }
     }
 
@@ -10897,8 +11821,12 @@ async function guardarAjusteStockAdmin() {
     for (const inp of inputs) {
         const nuevo = Number(inp.value);
         const actual = Number(inp.dataset.actual || 0);
+        if (!Number.isFinite(nuevo) || nuevo < 0) {
+            mostrarToast('Cada cantidad debe ser un número válido mayor o igual a cero.', 'error');
+            return;
+        }
         const delta = Number.isFinite(nuevo) ? (nuevo - actual) : 0;
-        if (nuevo < 0 || delta === 0) continue;
+        if (delta === 0) continue;
         cambios.push({ talleId: inp.dataset.talle ? Number(inp.dataset.talle) : null, ubicacionId: Number(inp.dataset.ubi), ubicacionNombre: inp.dataset.ubiNombre || String(inp.dataset.ubi), actual, nuevo, delta });
     }
     if (cambios.length === 0) { mostrarToast('No hay cambios para aplicar.', 'warning'); return; }
@@ -10928,6 +11856,7 @@ async function guardarAjusteStockAdmin() {
     // (el helper muta el stock y recalcula derivados; el movimiento de auditoría lo crea el llamador).
     let aplicados = 0;
     for (const c of cambios) {
+        let stockAplicado = false;
         try {
             await ajustarStockV9(articuloId, c.talleId, {
                 tipoMovimiento: 'ajuste',
@@ -10935,7 +11864,8 @@ async function guardarAjusteStockAdmin() {
                 ubicacionOrigenId: c.delta < 0 ? c.ubicacionId : null,
                 ubicacionDestinoId: c.delta > 0 ? c.ubicacionId : null
             });
-            await guardar('movimientosInventario', {
+            stockAplicado = true;
+            const movimientoId = await guardar('movimientosInventario', {
                 articuloId,
                 talleId: c.talleId,
                 tipoMovimiento: 'ajuste',
@@ -10948,12 +11878,31 @@ async function guardarAjusteStockAdmin() {
                 ubicacionOrigen: c.delta < 0 ? c.ubicacionNombre : null,
                 ubicacionDestino: c.delta > 0 ? c.ubicacionNombre : null,
                 usuarioId: currentUser ? currentUser.id : null,
-                fecha: new Date().toISOString().split('T')[0],
+                fecha: fechaLocalISO(),
                 migradoV9: true
             });
+            if (movimientoId === null || movimientoId === undefined || !Number.isFinite(Number(movimientoId))) {
+                throw new Error('No se pudo guardar el movimiento de auditoría.');
+            }
             aplicados++;
         } catch (e) {
-            mostrarToast(`No se pudo aplicar el ajuste en "${c.ubicacionNombre}": ${e.message}`, 'error');
+            let stockRestaurado = true;
+            if (stockAplicado) {
+                try {
+                    await ajustarStockV9(articuloId, c.talleId, {
+                        tipoMovimiento: 'ajuste',
+                        cantidad: -c.delta,
+                        ubicacionOrigenId: c.delta > 0 ? c.ubicacionId : null,
+                        ubicacionDestinoId: c.delta < 0 ? c.ubicacionId : null
+                    });
+                } catch (errorRestauracion) {
+                    stockRestaurado = false;
+                    console.error('Falló la compensación de un ajuste administrativo de stock:', errorRestauracion);
+                }
+            }
+            mostrarToast(stockRestaurado
+                ? `No se pudo completar el ajuste en "${c.ubicacionNombre}"; el stock se restauró. ${e.message}`
+                : `No se pudo guardar el movimiento ni restaurar el stock de "${c.ubicacionNombre}". Verificá el artículo manualmente. ${e.message}`, 'error');
         }
     }
 
@@ -10971,27 +11920,31 @@ async function guardarAjusteStockAdmin() {
 }
 
 async function eliminarArticulo(id) {
-    // Solo Administradores pueden eliminar artículos (operación destructiva que
-    // además arrastra sus movimientos de stock asociados).
-    if (!esAdmin()) { mostrarToast('Solo un Administrador puede eliminar artículos.', 'error'); return; }
+    if (!puedeEditar('eliminar')) return;
 
+    const detallesEntrega = await getTodos('detalleEntregas');
+    if (detallesEntrega.some(d => Number(d.articuloId) === Number(id))) {
+        mostrarToast('No se puede eliminar un artículo incluido en entregas históricas. Conservá el artículo para mantener la trazabilidad.', 'error');
+        return;
+    }
+    const art = await obtenerPorId('articulos', Number(id));
+    if (!art) { mostrarToast('Artículo no encontrado.', 'error'); return; }
+    const articuloTalles = await getTodos('articuloTalles');
+    const tieneStockEnUbicaciones = Array.isArray(art.ubicaciones)
+        && art.ubicaciones.some(fila => Number(fila && fila.cantidad || 0) !== 0);
+    if (tieneStockEnUbicaciones || calcularStockArticulo(art, articuloTalles) !== 0) {
+        mostrarToast('No se puede eliminar un artículo con stock asociado. Ajustá su stock a cero primero.', 'error');
+        return;
+    }
     const movimientos = await getTodos('movimientosInventario');
     const movsArt = movimientos.filter(m => Number(m.articuloId) === Number(id));
-
-    const extraMsg = movsArt.length > 0
-        ? `\n\nSe eliminarán también ${movsArt.length} movimiento(s) de stock asociados a este artículo.`
-        : '';
-    const confirmado = await mostrarConfirmacion('Eliminar Artículo',
-        `¿Eliminar este artículo permanentemente?${extraMsg}`);
-    if (!confirmado) return;
-
-    // Eliminar los movimientos de stock del artículo (por defecto, junto con el artículo).
-    for (const m of movsArt) {
-        await eliminar('movimientosInventario', Number(m.id));
+    if (movsArt.length > 0) {
+        mostrarToast('No se puede eliminar un artículo con movimientos históricos. Conservá el artículo para mantener la trazabilidad.', 'error');
+        return;
     }
-
-    const tallesArt = await getTodos('articuloTalles');
-    for (const t of tallesArt.filter(t => Number(t.articuloId) === Number(id))) {
+    const confirmado = await mostrarConfirmacion('Eliminar Artículo', '¿Eliminar este artículo permanentemente?');
+    if (!confirmado) return;
+    for (const t of articuloTalles.filter(t => Number(t.articuloId) === Number(id))) {
         await eliminar('articuloTalles', t.id);
     }
     const imgs = await getTodos('imagenesArticulo');
@@ -11011,7 +11964,7 @@ async function eliminarArticulo(id) {
 }
 
 async function duplicarArticulo(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const orig = await obtenerPorId('articulos', Number(id));
     if (!orig) return;
 
@@ -11098,11 +12051,16 @@ async function obtenerPersonaNombrePorIdV9(personaId) {
 }
 
 async function listarMovimientosInventario() {
-    const [movimientos, articulos, staff] = await Promise.all([
+    const [movimientos, articulos, staff, talles] = await Promise.all([
         getTodos('movimientosInventario'),
         getTodos('articulos'),
-        getTodos('staff')
+        getTodos('staff'),
+        getTodos('talles')
     ]);
+    // Índices por id: evitan un find() lineal (y una lectura de talles) por cada fila.
+    const articulosPorId = new Map(articulos.map(a => [Number(a.id), a]));
+    const staffPorId = new Map(staff.map(s => [Number(s.id), s]));
+    const tallesPorId = new Map(talles.map(t => [Number(t.id), t]));
 
     const filtroTipo = document.getElementById('filtro-movimiento-tipo').value;
     const filtroArt = document.getElementById('filtro-movimiento-articulo').value;
@@ -11111,7 +12069,7 @@ async function listarMovimientosInventario() {
     const selArt = document.getElementById('filtro-movimiento-articulo');
     const savedArt = selArt.value;
     selArt.innerHTML = '<option value="todos">Todos</option>';
-    articulos.forEach(a => selArt.innerHTML += `<option value="${a.id}">${a.nombre}</option>`);
+    articulos.forEach(a => selArt.innerHTML += `<option value="${escapeHtml(a.id)}">${escapeHtml(a.nombre)}</option>`);
     selArt.value = savedArt;
 
     // Fase 3: el filtro usa el vocabulario canónico. Se normalizan los tipos legacy
@@ -11131,7 +12089,7 @@ async function listarMovimientosInventario() {
         }
         if (filtroArt !== 'todos' && String(m.articuloId) !== String(filtroArt)) return false;
         if (buscador) {
-            const art = articulos.find(a => Number(a.id) === Number(m.articuloId));
+            const art = articulosPorId.get(Number(m.articuloId));
             const artName = art ? art.nombre : '';
             const busca = `${artName} ${m.motivo || ''} ${m.observaciones || ''}`.toLowerCase();
             if (!busca.includes(buscador)) return false;
@@ -11149,16 +12107,15 @@ async function listarMovimientosInventario() {
     }
 
     for (const mov of filtrados) {
-        const art = articulos.find(a => Number(a.id) === Number(mov.articuloId));
+        const art = articulosPorId.get(Number(mov.articuloId));
         const artName = art ? art.nombre : 'ID: ' + mov.articuloId;
-        const pers = staff.find(s => Number(s.id) === Number(mov.personaId));
+        const pers = staffPorId.get(Number(mov.personaId));
         const personaLabel = mov.personaNombre || (pers ? `${pers.nombre} ${pers.apellido}` : (mov.personaId ? `ID: ${mov.personaId}` : 'Sin persona'));
         const c = categorizarMovimientoV9(mov);
 
         let talleText = '';
         if (mov.talleId) {
-            const talles = await getTodos('talles');
-            const talle = talles.find(t => Number(t.id) === Number(mov.talleId));
+            const talle = tallesPorId.get(Number(mov.talleId));
             if (talle) talleText = ` (${talle.nombre})`;
         }
 
@@ -11167,31 +12124,128 @@ async function listarMovimientosInventario() {
         const fecha = mov.fecha ? formatearFechaVisual(mov.fecha) : '-';
         const observacionVisible = (mov.observaciones || '').trim();
         const mostrarObservacion = !(observacionVisible.includes('Entrega #') || observacionVisible.includes('persona ID:') || observacionVisible.includes('persona:'));
+        const movimientoDeEntrega = movimientoPerteneceAEntregaV9(mov);
         item.innerHTML = `
             <div class="mov-icon"><i class="fa-solid ${c.icono}"></i></div>
             <div class="mov-info">
                 <div class="mov-title">${escapeHtml(artName)}${escapeHtml(talleText)}</div>
-                <div class="mov-meta">${c.label} • ${escapeHtml(mov.motivo || '')} • ${fecha}</div>
+                <div class="mov-meta">${escapeHtml(c.label)} • ${escapeHtml(mov.motivo || '')} • ${fecha}</div>
                 <div class="mov-meta">👤 ${escapeHtml(personaLabel)}</div>
                 ${mostrarObservacion && mov.observaciones ? `<div class="mov-meta">📝 ${escapeHtml(mov.observaciones)}</div>` : ''}
                 ${mov.ubicacionOrigen || mov.ubicacionDestino ? `<div class="mov-meta">📍 ${escapeHtml([mov.ubicacionOrigen, mov.ubicacionDestino].filter(Boolean).join(' → '))}</div>` : ''}
             </div>
             <div class="mov-qty">${c.signo}${c.cantidad}</div>
-            ${esAdmin() ? `<button class="action-btn mov-edit-btn" onclick="editarMovimientoInventario(${mov.id})" title="Editar movimiento (recalcula el stock)"><i class="fa-solid fa-gear"></i></button>` : ''}
-            ${esAdmin() ? `<button class="action-btn delete mov-delete-btn" onclick="eliminarMovimientoInventario(${mov.id})" title="Eliminar movimiento (revierte el stock)"><i class="fa-solid fa-trash"></i></button>` : ''}
+            ${esAdmin() && puedeEditar('editar') && !movimientoDeEntrega ? `<button class="action-btn mov-edit-btn" onclick="editarMovimientoInventario(${Number(mov.id)})" title="Editar movimiento (recalcula el stock)"><i class="fa-solid fa-gear"></i></button>` : ''}
+            ${esAdmin() && puedeEditar('eliminar') && !movimientoDeEntrega ? `<button class="action-btn delete mov-delete-btn" onclick="eliminarMovimientoInventario(${Number(mov.id)})" title="Eliminar movimiento (revierte el stock)"><i class="fa-solid fa-trash"></i></button>` : ''}
         `;
         container.appendChild(item);
     }
+}
+
+function movimientoPerteneceAEntregaV9(mov) {
+    return Number(mov && mov.entregaId) > 0
+        || /^Entrega #\d+(?:\s|—|$)/.test(String(mov && mov.observaciones || ''));
 }
 
 // ===== ELIMINACIÓN DE MOVIMIENTOS (solo Administrador, con rollback de stock) =====
 // Aplica la operación matemática INVERSA sobre articulos.ubicaciones[] vía ajustarStockV9
 // y recién entonces borra el registro (IndexedDB + Firestore vía eliminar()).
 // Si el rollback no es posible (stock ya movido/gastado), aborta SIN borrar el registro.
+function obtenerPlanReversionMovimientoV9(mov) {
+    if (mov.impactoForzado === 'registro') return null;
+    const cantidad = Number(mov.cantidad);
+    if (!Number.isFinite(cantidad) || cantidad <= 0) {
+        throw new Error('El movimiento no tiene una cantidad positiva válida.');
+    }
+
+    if (mov.impactoForzado === 'sumar') {
+        const ubicacion = mov.ubicacionDestino || mov.sector;
+        if (!ubicacion) throw new Error('Falta la ubicación a la que se sumó stock.');
+        return { tipoMovimiento: 'ajuste', cantidad: -cantidad, ubicacionOrigenId: ubicacion };
+    }
+    if (mov.impactoForzado === 'restar') {
+        const ubicacion = mov.ubicacionOrigen || mov.sector;
+        if (!ubicacion) throw new Error('Falta la ubicación de la que se restó stock.');
+        return { tipoMovimiento: 'ajuste', cantidad, ubicacionDestinoId: ubicacion };
+    }
+
+    const tipo = String(mov.tipoMovimiento || '').toLowerCase();
+    if (tipo === 'ingreso' || tipo === 'devolucion') {
+        return { tipoMovimiento: 'consumo', cantidad, ubicacionOrigenId: mov.ubicacionDestino || 'Depósito Central' };
+    }
+    if (tipo === 'consumo' || tipo === 'baja') {
+        return { tipoMovimiento: 'ingreso', cantidad, ubicacionDestinoId: mov.ubicacionOrigen || 'Depósito Central' };
+    }
+    if (tipo === 'transferencia_interna') {
+        if (!mov.ubicacionOrigen || !mov.ubicacionDestino) {
+            throw new Error('La transferencia no tiene ubicaciones de origen y destino válidas.');
+        }
+        return {
+            tipoMovimiento: 'transferencia_interna',
+            cantidad,
+            ubicacionOrigenId: mov.ubicacionDestino,
+            ubicacionDestinoId: mov.ubicacionOrigen
+        };
+    }
+    if (tipo === 'ajuste') {
+        if (mov.ubicacionOrigen && mov.ubicacionDestino) {
+            throw new Error('El ajuste tiene dos ubicaciones y no se puede revertir de forma segura.');
+        }
+        const ubicacion = mov.ubicacionOrigen || mov.ubicacionDestino || mov.sector || 'Depósito Central';
+        const cantidadInversa = mov.ubicacionOrigen && !mov.ubicacionDestino ? cantidad : -cantidad;
+        return cantidadInversa < 0
+            ? { tipoMovimiento: 'ajuste', cantidad: cantidadInversa, ubicacionOrigenId: ubicacion }
+            : { tipoMovimiento: 'ajuste', cantidad: cantidadInversa, ubicacionDestinoId: ubicacion };
+    }
+    throw new Error(`Tipo de movimiento desconocido ("${tipo}"): no se puede revertir de forma segura.`);
+}
+
+function obtenerOperacionOriginalMovimientoV9(mov) {
+    if (mov.impactoForzado === 'registro') return null;
+    const cantidad = Number(mov.cantidad);
+    if (!Number.isFinite(cantidad) || cantidad <= 0) throw new Error('Cantidad original inválida.');
+    if (mov.impactoForzado === 'sumar') {
+        return { tipoMovimiento: 'ingreso', cantidad, ubicacionDestinoId: mov.ubicacionDestino || mov.sector };
+    }
+    if (mov.impactoForzado === 'restar') {
+        return { tipoMovimiento: 'consumo', cantidad, ubicacionOrigenId: mov.ubicacionOrigen || mov.sector };
+    }
+
+    const tipo = String(mov.tipoMovimiento || '').toLowerCase();
+    if (tipo === 'ingreso' || tipo === 'devolucion') {
+        return { tipoMovimiento: tipo, cantidad, ubicacionDestinoId: mov.ubicacionDestino || null };
+    }
+    if (tipo === 'consumo' || tipo === 'baja') {
+        return { tipoMovimiento: tipo, cantidad, ubicacionOrigenId: mov.ubicacionOrigen || null };
+    }
+    if (tipo === 'transferencia_interna') {
+        return {
+            tipoMovimiento: tipo,
+            cantidad,
+            ubicacionOrigenId: mov.ubicacionOrigen,
+            ubicacionDestinoId: mov.ubicacionDestino
+        };
+    }
+    if (tipo === 'ajuste') {
+        const plan = obtenerPlanReversionMovimientoV9(mov);
+        const ubicacion = plan.ubicacionOrigenId || plan.ubicacionDestinoId || mov.sector || 'Depósito Central';
+        const cantidadOriginal = -Number(plan.cantidad);
+        return cantidadOriginal < 0
+            ? { tipoMovimiento: 'ajuste', cantidad: cantidadOriginal, ubicacionOrigenId: ubicacion }
+            : { tipoMovimiento: 'ajuste', cantidad: cantidadOriginal, ubicacionDestinoId: ubicacion };
+    }
+    throw new Error(`Tipo de movimiento desconocido ("${tipo}").`);
+}
+
 async function eliminarMovimientoInventario(id) {
     if (!esAdmin()) { mostrarToast('Solo un Administrador puede eliminar movimientos.', 'error'); return; }
+    if (!puedeEditar('eliminar')) return;
     const mov = await obtenerPorId('movimientosInventario', Number(id));
     if (!mov) { mostrarToast('Movimiento no encontrado.', 'error'); return; }
+    if (movimientoPerteneceAEntregaV9(mov)) {
+        mostrarToast('Este movimiento pertenece a una entrega. Eliminá la entrega para revertir todos sus renglones juntos.', 'error');
+        return;
+    }
     const tipo = String(mov.tipoMovimiento || '').toLowerCase();
     const cant = Number(mov.cantidad || 0);
     const art = await obtenerPorId('articulos', Number(mov.articuloId));
@@ -11201,39 +12255,45 @@ async function eliminarMovimientoInventario(id) {
         `Se eliminará el movimiento "${tipo}" de ${cant} unidad(es) de "${artName}" (${rutaV9}) y se REVERTIRÁ su efecto sobre el stock. ¿Continuar?`);
     if (!confirmado) return;
 
-    if (Number.isFinite(cant) && cant > 0) {
-        let opcionesInversas = null;
-        if (tipo === 'ingreso' || tipo === 'devolucion') {
-            // El ingreso/devolución sumó en 'ubicacionDestino' → ahora se resta de esa misma ubicación.
-            opcionesInversas = { tipoMovimiento: 'consumo', cantidad: cant, ubicacionOrigenId: mov.ubicacionDestino || null };
-        } else if (tipo === 'consumo' || tipo === 'baja') {
-            // El consumo/baja restó de 'ubicacionOrigen' → se devuelven las unidades al origen.
-            opcionesInversas = { tipoMovimiento: 'ingreso', cantidad: cant, ubicacionDestinoId: mov.ubicacionOrigen || null };
-        } else if (tipo === 'transferencia_interna') {
-            // Transfirió Origen → Destino: se revierte Destino → Origen (el total global no cambia).
-            opcionesInversas = { tipoMovimiento: 'transferencia_interna', cantidad: cant, ubicacionOrigenId: mov.ubicacionDestino, ubicacionDestinoId: mov.ubicacionOrigen };
-        } else if (tipo === 'ajuste') {
-            // Ajuste ±N sobre una ubicación: se aplica el signo opuesto (-N).
-            opcionesInversas = { tipoMovimiento: 'ajuste', cantidad: -cant, ubicacionOrigenId: mov.ubicacionOrigen || null, ubicacionDestinoId: mov.ubicacionDestino || null };
-        } else {
-            mostrarToast(`Tipo de movimiento desconocido ("${tipo}"): no se puede revertir de forma segura.`, 'error');
-            return;
-        }
+    let opcionesInversas;
+    let operacionOriginal;
+    try {
+        opcionesInversas = obtenerPlanReversionMovimientoV9(mov);
+        operacionOriginal = obtenerOperacionOriginalMovimientoV9(mov);
+    } catch (e) {
+        mostrarToast(`No se puede revertir este movimiento: ${e.message}`, 'error');
+        return;
+    }
+    if (opcionesInversas) {
         try {
             await ajustarStockV9(Number(mov.articuloId), mov.talleId ? Number(mov.talleId) : null, opcionesInversas);
         } catch (e) {
             mostrarToast(`No se pudo revertir el stock (${e.message}). El movimiento NO fue eliminado.`, 'error');
             return;
         }
-    } else {
-        console.warn('eliminarMovimientoInventario: movimiento sin cantidad válida, se elimina sin rollback.', mov);
     }
 
-    await eliminar('movimientosInventario', Number(id));
+    try {
+        await eliminar('movimientosInventario', Number(id));
+    } catch (error) {
+        if (operacionOriginal) {
+            try {
+                await ajustarStockV9(Number(mov.articuloId), mov.talleId ? Number(mov.talleId) : null, operacionOriginal);
+            } catch (errorRestauracion) {
+                console.error('Falló la restauración del stock tras no poder eliminar el movimiento:', errorRestauracion);
+                mostrarToast(`No se pudo eliminar el movimiento y falló la restauración del stock. Verificá el artículo manualmente. ${error.message}`, 'error');
+                return;
+            }
+        }
+        mostrarToast(operacionOriginal
+            ? `No se pudo eliminar el movimiento; se restauró el stock original. ${error.message}`
+            : `No se pudo eliminar el movimiento. No se modificó el stock. ${error.message}`, 'error');
+        return;
+    }
     invalidarCache('movimientosInventario');
     invalidarCache('articulos');
     invalidarCache('articuloTalles');
-    mostrarToast('Movimiento eliminado y stock revertido.');
+    mostrarToast(opcionesInversas ? 'Movimiento eliminado y stock revertido.' : 'Movimiento de solo registro eliminado.');
     listarMovimientosInventario();
     listarArticulos();
 }
@@ -11299,8 +12359,13 @@ function simularEdicionMovimientoV9(ubicacionesArr, pasos) {
 
 async function editarMovimientoInventario(id) {
     if (!esAdmin()) { mostrarToast('Solo un Administrador puede editar movimientos.', 'error'); return; }
+    if (!puedeEditar('editar')) return;
     const mov = await obtenerPorId('movimientosInventario', Number(id));
     if (!mov) { mostrarToast('Movimiento no encontrado.', 'error'); return; }
+    if (movimientoPerteneceAEntregaV9(mov)) {
+        mostrarToast('Este movimiento pertenece a una entrega y no puede editarse por separado. Eliminá y registrá nuevamente la entrega completa.', 'error');
+        return;
+    }
     const art = await obtenerPorId('articulos', Number(mov.articuloId));
     window.edicionMovimientoId = Number(id);
 
@@ -11407,9 +12472,15 @@ function onEditarMovTipoChange() {
 
 async function guardarEdicionMovimientoInventario() {
     if (!esAdmin()) { mostrarToast('Solo un Administrador puede editar movimientos.', 'error'); return; }
+    if (!puedeEditar('editar')) return;
     const id = Number(window.edicionMovimientoId);
-    const mov = await obtenerPorId('movimientosInventario', id);
-    if (!mov) { mostrarToast('Movimiento no encontrado.', 'error'); return; }
+    const movimientoExistente = await obtenerPorId('movimientosInventario', id);
+    if (!movimientoExistente) { mostrarToast('Movimiento no encontrado.', 'error'); return; }
+    if (movimientoPerteneceAEntregaV9(movimientoExistente)) {
+        mostrarToast('Este movimiento pertenece a una entrega y no puede editarse por separado.', 'error');
+        return;
+    }
+    const mov = { ...movimientoExistente };
     const art = await obtenerPorId('articulos', Number(mov.articuloId));
     if (!art) { mostrarToast('El artículo del movimiento ya no existe: no es editable.', 'error'); return; }
 
@@ -11464,6 +12535,10 @@ async function guardarEdicionMovimientoInventario() {
         && (origenNombreN || null) === (nombreOrigenOrigV9 || null)
         && (destinoNombreN || null) === (nombreDestinoOrigV9 || null)
         && (talleNuevoV9 || null) === (mov.talleId != null ? Number(mov.talleId) : null);
+    if (mov.impactoForzado && !mismoStock) {
+        mostrarToast('Este movimiento tuvo un impacto de stock forzado. Para cambiarlo, eliminá el movimiento y registrá uno nuevo.', 'error');
+        return;
+    }
 
     // Reparación defensiva de transferencias antiguas: el movimiento puede tener los
     // snapshots correctos aunque la mutación física no se haya aplicado al artículo.
@@ -11555,7 +12630,48 @@ async function guardarEdicionMovimientoInventario() {
     mov.fechaEdicion = new Date().toISOString();
     mov.usuarioEdicion = currentUser ? currentUser.id : null;
     mov.migradoV9 = true;
-    await guardar('movimientosInventario', mov);
+    try {
+        const movimientoGuardadoId = await guardar('movimientosInventario', mov);
+        if (movimientoGuardadoId === null || movimientoGuardadoId === undefined || !Number.isFinite(Number(movimientoGuardadoId))) {
+            throw new Error('No se pudo guardar el movimiento editado.');
+        }
+    } catch (error) {
+        let stockRestaurado = true;
+        if (!mismoStock) {
+            const ubicacionAjusteNueva = origenNombreN || destinoNombreN;
+            const inversaNueva = tipoNuevoV9 === 'ajuste'
+                ? { tipoMovimiento: 'ajuste', cantidad: -cantNuevaV9, ubicacionOrigenId: ubicacionAjusteNueva }
+                : tipoNuevoV9 === 'ingreso' || tipoNuevoV9 === 'devolucion'
+                    ? { tipoMovimiento: 'consumo', cantidad: Math.abs(cantNuevaV9), ubicacionOrigenId: destinoNombreN }
+                    : tipoNuevoV9 === 'transferencia_interna'
+                        ? {
+                            tipoMovimiento: 'transferencia_interna',
+                            cantidad: Math.abs(cantNuevaV9),
+                            ubicacionOrigenId: destinoNombreN,
+                            ubicacionDestinoId: origenNombreN
+                        }
+                        : { tipoMovimiento: 'ingreso', cantidad: Math.abs(cantNuevaV9), ubicacionDestinoId: origenNombreN };
+            try {
+                await ajustarStockV9(Number(mov.articuloId), talleNuevoV9, inversaNueva);
+                await ajustarStockV9(Number(mov.articuloId), mov.talleId != null ? Number(mov.talleId) : null, {
+                    tipoMovimiento: tipoOrigV9,
+                    cantidad: cantOrigConSigno,
+                    ubicacionOrigenId: idOrigenOrig,
+                    ubicacionDestinoId: idDestinoOrig
+                });
+            } catch (errorRestauracion) {
+                stockRestaurado = false;
+                console.error('Falló la compensación del stock tras no poder guardar la edición del movimiento:', errorRestauracion);
+            }
+        }
+        invalidarCache('movimientosInventario');
+        invalidarCache('articulos');
+        invalidarCache('articuloTalles');
+        mostrarToast(stockRestaurado
+            ? `No se pudo guardar el movimiento editado; se restauró su estado original. ${error.message}`
+            : `No se pudo guardar el movimiento y falló la restauración del stock. Verificá el artículo manualmente. ${error.message}`, 'error');
+        return;
+    }
 
     invalidarCache('movimientosInventario');
     invalidarCache('articulos');
@@ -11567,12 +12683,12 @@ async function guardarEdicionMovimientoInventario() {
 }
 
 async function openModalMovimiento() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const articulos = await getTodos('articulos');
     const sel = document.getElementById('movimiento-articulo');
     sel.innerHTML = '<option value="">Seleccione un artículo...</option>';
     articulos.filter(a => a.activo !== false).forEach(a => {
-        sel.innerHTML += `<option value="${a.id}">${a.codigo} - ${a.nombre}</option>`;
+        sel.innerHTML += `<option value="${escapeHtml(a.id)}">${escapeHtml(a.codigo)} - ${escapeHtml(a.nombre)}</option>`;
     });
 
     document.getElementById('form-movimiento').reset();
@@ -11644,7 +12760,7 @@ async function onCambioArticuloMovimiento() {
         const selTalle = document.getElementById('movimiento-talle');
         const savedTalle = selTalle.value;
         selTalle.innerHTML = '<option value="">Seleccione talle...</option>';
-        talles.forEach(t => selTalle.innerHTML += `<option value="${t.id}">${t.nombre}</option>`);
+        talles.forEach(t => selTalle.innerHTML += `<option value="${escapeHtml(t.id)}">${escapeHtml(t.nombre)}</option>`);
         selTalle.value = savedTalle;
     } else {
         document.getElementById('movimiento-talle-group').style.display = 'none';
@@ -11739,9 +12855,45 @@ function onCambioTipoMovimiento() {
     }
 }
 
+let _guardandoMovimiento = false; // evita doble envío del formulario de movimiento
+
+// Operación inversa de un ajuste de stock ya aplicado (mismo patrón que la compensación de entregas).
+function _inversaAjusteStockMovV9(op) {
+    const tipo = String(op.tipoMovimiento || '').toLowerCase();
+    const cantidad = op.cantidad;
+    if (tipo === 'transferencia_interna') {
+        return { tipoMovimiento: 'transferencia_interna', cantidad, ubicacionOrigenId: op.ubicacionDestinoId, ubicacionDestinoId: op.ubicacionOrigenId, permitirNegativo: true };
+    }
+    if (tipo === 'ingreso' || tipo === 'devolucion') {
+        return { tipoMovimiento: 'consumo', cantidad, ubicacionOrigenId: op.ubicacionDestinoId, permitirNegativo: true };
+    }
+    if (tipo === 'consumo' || tipo === 'baja') {
+        return { tipoMovimiento: 'ingreso', cantidad, ubicacionDestinoId: op.ubicacionOrigenId };
+    }
+    return null;
+}
+
 async function guardarMovimientoForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (_guardandoMovimiento) return;
+    _guardandoMovimiento = true;
+    const botonSubmit = document.querySelector('#form-movimiento button[type="submit"]');
+    if (botonSubmit) botonSubmit.disabled = true;
+    try {
+        await _guardarMovimientoFormImpl();
+    } finally {
+        _guardandoMovimiento = false;
+        if (botonSubmit) botonSubmit.disabled = false;
+    }
+}
+
+async function _guardarMovimientoFormImpl() {
+    if (!puedeEditar('crear')) return;
+    const stockAplicadoMov = [];
+    const ajustarStockRegistrado = async (artId, talleIdAj, opciones) => {
+        await ajustarStockV9(artId, talleIdAj, opciones);
+        stockAplicadoMov.push({ artId, talleIdAj, opciones });
+    };
 
     const articuloId = document.getElementById('movimiento-articulo').value;
     const tipo = (document.getElementById('movimiento-tipo') || {}).value || '';
@@ -11776,8 +12928,12 @@ async function guardarMovimientoForm(e) {
         ? (document.getElementById('movimiento-sector-ubicacion').value || null)
         : 'Depósito Central';
 
-    if (!articuloId || !tipo || !cantidad || !motivo) {
+    if (!articuloId || !tipo || !motivo) {
         mostrarToast('Completá todos los campos requeridos.', 'error');
+        return;
+    }
+    if (!Number.isFinite(cantidad) || cantidad <= 0) {
+        mostrarToast('La cantidad debe ser un número mayor que cero.', 'error');
         return;
     }
 
@@ -11837,14 +12993,14 @@ async function guardarMovimientoForm(e) {
             ubicacionDestinoId: impactoSelV9 === 'sumar' ? idOrigen : null
         };
         try {
-            await ajustarStockV9(Number(articuloId), talleId ? Number(talleId) : null, opcionesForzadasV9);
+            await ajustarStockRegistrado(Number(articuloId), talleId ? Number(talleId) : null, opcionesForzadasV9);
         } catch (e) {
             // Dry-run detectó stock insuficiente: el Admin puede autorizar el negativo.
             const forzarV9 = await mostrarConfirmacion('Stock insuficiente', `${e.message}. ¿Forzar el ajuste dejando el stock negativo en esa ubicación?`);
             if (!forzarV9) return;
             try {
                 stockNegativoForzadoV9 = true;
-                await ajustarStockV9(Number(articuloId), talleId ? Number(talleId) : null, { ...opcionesForzadasV9, permitirNegativo: true });
+                await ajustarStockRegistrado(Number(articuloId), talleId ? Number(talleId) : null, { ...opcionesForzadasV9, permitirNegativo: true });
             } catch (e2) {
                 mostrarToast(e2.message || 'Error al ajustar el stock.', 'error');
                 return;
@@ -11856,7 +13012,7 @@ async function guardarMovimientoForm(e) {
             const talleVerificado = talleId ? Number(talleId) : null;
             const origenAntes = obtenerStockUbicacionV9(art, talleVerificado, idOrigen);
             const destinoAntes = obtenerStockUbicacionV9(art, talleVerificado, idDestino);
-            await ajustarStockV9(Number(articuloId), talleId ? Number(talleId) : null, {
+            await ajustarStockRegistrado(Number(articuloId), talleId ? Number(talleId) : null, {
                 tipoMovimiento: canon.tipoMovimiento,
                 cantidad,
                 ubicacionOrigenId: idOrigen,
@@ -11867,7 +13023,7 @@ async function guardarMovimientoForm(e) {
                 const origenDespues = obtenerStockUbicacionV9(artVerificado, talleVerificado, idOrigen);
                 const destinoDespues = obtenerStockUbicacionV9(artVerificado, talleVerificado, idDestino);
                 if (origenDespues !== origenAntes - cantidad || destinoDespues !== destinoAntes + cantidad) {
-                    await ajustarStockV9(Number(articuloId), talleVerificado, {
+                    await ajustarStockRegistrado(Number(articuloId), talleVerificado, {
                         tipoMovimiento: 'transferencia_interna',
                         cantidad,
                         ubicacionOrigenId: idOrigen,
@@ -11919,11 +13075,36 @@ async function guardarMovimientoForm(e) {
         observaciones: obsFinalesV9,
         logTecnico: logTecnicoV9,
         usuarioId: currentUser ? currentUser.id : null,
-        fecha: new Date().toISOString().split('T')[0],
+        fecha: fechaLocalISO(),
         migradoV9: true
     };
 
-    await guardar('movimientosInventario', mov);
+    try {
+        const movId = await guardar('movimientosInventario', mov);
+        if (movId === null || movId === undefined || !Number.isFinite(Number(movId))) {
+            throw new Error('No se pudo registrar el movimiento.');
+        }
+    } catch (errorGuardado) {
+        // Compensación: se revierte el stock ya ajustado para no dejar stock movido sin historia.
+        let stockRestaurado = true;
+        for (const aplicado of stockAplicadoMov.reverse()) {
+            const inversa = _inversaAjusteStockMovV9(aplicado.opciones);
+            if (!inversa) { stockRestaurado = false; continue; }
+            try {
+                await ajustarStockV9(aplicado.artId, aplicado.talleIdAj, inversa);
+            } catch (errorRestauracion) {
+                stockRestaurado = false;
+                console.error('Falló la compensación de stock del movimiento:', errorRestauracion);
+            }
+        }
+        invalidarCache('movimientosInventario');
+        invalidarCache('articulos');
+        console.error('Error al guardar movimiento de inventario:', errorGuardado);
+        mostrarToast(stockRestaurado
+            ? 'No se pudo registrar el movimiento; el stock fue restaurado.'
+            : 'No se pudo registrar el movimiento y el stock no pudo restaurarse por completo. Verificá el inventario.', 'error');
+        return;
+    }
     invalidarCache('movimientosInventario');
 
     closeModal('modal-movimiento');
@@ -11942,6 +13123,10 @@ async function guardarMovimientoForm(e) {
 
 function claveCatalogoInventario(nombre) {
     return String(nombre || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toLowerCase();
+}
+
+function idInventarioDesdeCampo(valor) {
+    return valor ? JSON.parse(valor) : '';
 }
 
 let consolidacionCatalogosInventarioEnCurso = null;
@@ -11987,7 +13172,7 @@ async function ejecutarConsolidacionCatalogosInventario() {
 
         for (const { duplicado, canonico } of duplicados) {
             await actualizarReferencias(duplicado, canonico);
-            await eliminar(storeName, Number(duplicado.id));
+            await eliminar(storeName, duplicado.id);
         }
         invalidarCache(storeName);
         return true;
@@ -11995,19 +13180,19 @@ async function ejecutarConsolidacionCatalogosInventario() {
 
     let cambio = false;
     cambio = await consolidar(categorias, 'categoriasInventario', async (duplicada, canonica) => {
-        for (const articulo of articulos.filter(a => Number(a.categoriaId) === Number(duplicada.id))) {
-            articulo.categoriaId = Number(canonica.id);
+        for (const articulo of articulos.filter(a => String(a.categoriaId) === String(duplicada.id))) {
+            articulo.categoriaId = canonica.id;
             await guardar('articulos', articulo);
         }
-        for (const subcategoria of subcategorias.filter(s => Number(s.categoriaId) === Number(duplicada.id))) {
-            subcategoria.categoriaId = Number(canonica.id);
+        for (const subcategoria of subcategorias.filter(s => String(s.categoriaId) === String(duplicada.id))) {
+            subcategoria.categoriaId = canonica.id;
             await guardar('subcategoriasInventario', subcategoria);
         }
     }) || cambio;
 
     cambio = await consolidar(talles, 'talles', async (duplicado, canonico) => {
-        for (const fila of articuloTalles.filter(t => Number(t.talleId) === Number(duplicado.id))) {
-            fila.talleId = Number(canonico.id);
+        for (const fila of articuloTalles.filter(t => String(t.talleId) === String(duplicado.id))) {
+            fila.talleId = canonico.id;
             await guardar('articuloTalles', fila);
         }
     }) || cambio;
@@ -12029,10 +13214,10 @@ async function listarCategoriasInventario() {
 
     const catBody = document.getElementById('categorias-inventario-body');
     catBody.innerHTML = categorias.map(c => {
-        const acciones = puedeEditar() ? `
+        const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                <button class="action-btn" onclick="editarCategoriaInventario(${c.id})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button class="action-btn delete" onclick="eliminarCategoriaInventario(${c.id})"><i class="fa-solid fa-trash"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick='editarCategoriaInventario(${JSON.stringify(c.id)})'><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick='eliminarCategoriaInventario(${JSON.stringify(c.id)})'><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         const tallesBadge = c.controlaTalles ? '<span class="badge badge-info">Sí</span>' : '<span class="badge badge-secondary">No</span>';
@@ -12049,10 +13234,10 @@ async function listarCategoriasInventario() {
 
     const talleBody = document.getElementById('talles-body');
     talleBody.innerHTML = talles.map(t => {
-        const acciones = puedeEditar() ? `
+        const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                <button class="action-btn" onclick="editarTalle(${t.id})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button class="action-btn delete" onclick="eliminarTalle(${t.id})"><i class="fa-solid fa-trash"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick='editarTalle(${JSON.stringify(t.id)})'><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick='eliminarTalle(${JSON.stringify(t.id)})'><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         return `<tr>
@@ -12063,14 +13248,14 @@ async function listarCategoriasInventario() {
     }).join('');
 
     const subBody = document.getElementById('subcategorias-inventario-body');
-    const categoriasPorId = new Map(categorias.map(c => [Number(c.id), c]));
+    const categoriasPorId = new Map(categorias.map(c => [String(c.id), c]));
     subBody.innerHTML = subcategorias.map(s => {
-        const cat = categoriasPorId.get(Number(s.categoriaId));
+        const cat = categoriasPorId.get(String(s.categoriaId));
         const catName = cat ? cat.nombre : '-';
-        const acciones = puedeEditar() ? `
+        const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                <button class="action-btn" onclick="editarSubcategoria(${s.id})"><i class="fa-solid fa-pen-to-square"></i></button>
-                <button class="action-btn delete" onclick="eliminarSubcategoria(${s.id})"><i class="fa-solid fa-trash"></i></button>
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick='editarSubcategoria(${JSON.stringify(s.id)})'><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick='eliminarSubcategoria(${JSON.stringify(s.id)})'><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         return `<tr>
@@ -12092,7 +13277,7 @@ async function listarCategoriasInventario() {
 }
 
 function openModalCategoriaInventario() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('form-categoria-inventario').reset();
     document.getElementById('categoria-inv-id').value = '';
     document.getElementById('categoria-inv-tipo-bien').value = '';
@@ -12103,10 +13288,10 @@ function openModalCategoriaInventario() {
 }
 
 async function editarCategoriaInventario(id) {
-    if (!puedeEditar()) return;
-    const c = await obtenerPorId('categoriasInventario', Number(id));
+    if (!puedeEditar('editar')) return;
+    const c = await obtenerPorId('categoriasInventario', id);
     if (!c) return;
-    document.getElementById('categoria-inv-id').value = c.id;
+    document.getElementById('categoria-inv-id').value = JSON.stringify(c.id);
     document.getElementById('categoria-inv-nombre').value = c.nombre;
     document.getElementById('categoria-inv-descripcion').value = c.descripcion || '';
     document.getElementById('categoria-inv-tipo-bien').value = c.tipoBien || 'consumible';
@@ -12118,8 +13303,8 @@ async function editarCategoriaInventario(id) {
 
 async function guardarCategoriaInventarioForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
-    const id = document.getElementById('categoria-inv-id').value;
+    const id = idInventarioDesdeCampo(document.getElementById('categoria-inv-id').value);
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const tipoBien = document.getElementById('categoria-inv-tipo-bien').value;
     if (!tipoBien) {
         mostrarToast('Debe seleccionar un Tipo de Bien.', 'error');
@@ -12132,6 +13317,18 @@ async function guardarCategoriaInventarioForm(e) {
         controlaTalles: document.getElementById('categoria-inv-controla-talles').value === 'true',
         activo: document.getElementById('categoria-inv-activo').value === 'true'
     };
+    if (!cat.nombre) { mostrarToast('El nombre de la categoría es obligatorio.', 'error'); return; }
+    if (id) {
+        const categoriaOriginal = await obtenerPorId('categoriasInventario', id);
+        const articulosAsociados = await getTodos('articulos');
+        const tieneArticulos = articulosAsociados.some(a => String(a.categoriaId) === String(id));
+        if (tieneArticulos && categoriaOriginal
+            && (Boolean(categoriaOriginal.controlaTalles) !== Boolean(cat.controlaTalles)
+                || String(categoriaOriginal.tipoBien || 'consumible') !== String(cat.tipoBien))) {
+            mostrarToast('No se puede cambiar el tipo de bien ni el control de talles de una categoría con artículos asociados.', 'error');
+            return;
+        }
+    }
     const categoriasExistentes = await getTodos('categoriasInventario');
     const categoriaDuplicada = categoriasExistentes.find(c =>
         claveCatalogoInventario(c.nombre) === claveCatalogoInventario(cat.nombre)
@@ -12141,7 +13338,7 @@ async function guardarCategoriaInventarioForm(e) {
         mostrarToast('Ya existe una categoría con ese nombre.', 'error');
         return;
     }
-    if (id) cat.id = Number(id);
+    if (id) cat.id = id;
     await guardar('categoriasInventario', cat);
     invalidarCache('categoriasInventario');
     closeModal('modal-categoria-inventario');
@@ -12150,10 +13347,14 @@ async function guardarCategoriaInventarioForm(e) {
 }
 
 async function eliminarCategoriaInventario(id) {
-    if (!puedeEditar()) return;
-    const articulos = await getTodos('articulos');
-    if (articulos.some(a => Number(a.categoriaId) === Number(id))) {
-        mostrarToast('No se puede eliminar una categoría con artículos asociados.', 'error');
+    if (!puedeEditar('eliminar')) return;
+    const [articulos, subcategorias] = await Promise.all([
+        getTodos('articulos'),
+        getTodos('subcategoriasInventario')
+    ]);
+    if (articulos.some(a => String(a.categoriaId) === String(id))
+        || subcategorias.some(s => String(s.categoriaId) === String(id))) {
+        mostrarToast('No se puede eliminar una categoría con artículos o subcategorías asociadas.', 'error');
         return;
     }
     if (!(await mostrarConfirmacion('Eliminar Categoría', '¿Eliminar esta categoría de inventario?'))) return;
@@ -12163,7 +13364,7 @@ async function eliminarCategoriaInventario(id) {
 }
 
 function openModalSubcategoria() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('form-subcategoria').reset();
     document.getElementById('subcategoria-id').value = '';
     document.getElementById('subcategoria-modal-title').textContent = 'Nueva Subcategoría';
@@ -12176,16 +13377,16 @@ async function cargarSelectSubcategoria() {
     const sel = document.getElementById('subcategoria-categoria');
     const saved = sel.value;
     sel.innerHTML = '<option value="">Seleccione...</option>';
-    categorias.forEach(c => sel.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+    categorias.forEach(c => sel.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     sel.value = saved;
 }
 
 async function editarSubcategoria(id) {
-    if (!puedeEditar()) return;
-    const s = await obtenerPorId('subcategoriasInventario', Number(id));
+    if (!puedeEditar('editar')) return;
+    const s = await obtenerPorId('subcategoriasInventario', id);
     if (!s) return;
     await cargarSelectSubcategoria();
-    document.getElementById('subcategoria-id').value = s.id;
+    document.getElementById('subcategoria-id').value = JSON.stringify(s.id);
     document.getElementById('subcategoria-nombre').value = s.nombre;
     document.getElementById('subcategoria-categoria').value = s.categoriaId;
     document.getElementById('subcategoria-modal-title').textContent = 'Editar Subcategoría';
@@ -12194,14 +13395,21 @@ async function editarSubcategoria(id) {
 
 async function guardarSubcategoriaForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
-    const id = document.getElementById('subcategoria-id').value;
+    const id = idInventarioDesdeCampo(document.getElementById('subcategoria-id').value);
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const sub = {
         nombre: document.getElementById('subcategoria-nombre').value.trim(),
-        categoriaId: Number(document.getElementById('subcategoria-categoria').value)
+        categoriaId: document.getElementById('subcategoria-categoria').value
     };
+    if (!sub.nombre) { mostrarToast('El nombre de la subcategoría es obligatorio.', 'error'); return; }
     if (!sub.categoriaId) { mostrarToast('Seleccioná una categoría padre.', 'error'); return; }
-    if (id) sub.id = Number(id);
+    const subcategorias = await getTodos('subcategoriasInventario');
+    if (subcategorias.some(s => claveCatalogoInventario(s.nombre) === claveCatalogoInventario(sub.nombre)
+        && String(s.categoriaId) === String(sub.categoriaId) && String(s.id) !== String(id))) {
+        mostrarToast('Ya existe una subcategoría con ese nombre en la categoría seleccionada.', 'error');
+        return;
+    }
+    if (id) sub.id = id;
     await guardar('subcategoriasInventario', sub);
     invalidarCache('subcategoriasInventario');
     closeModal('modal-subcategoria');
@@ -12210,7 +13418,12 @@ async function guardarSubcategoriaForm(e) {
 }
 
 async function eliminarSubcategoria(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
+    const articulos = await getTodos('articulos');
+    if (articulos.some(a => String(a.subcategoriaId) === String(id))) {
+        mostrarToast('No se puede eliminar una subcategoría con artículos asociados.', 'error');
+        return;
+    }
     if (!(await mostrarConfirmacion('Eliminar Subcategoría', '¿Eliminar esta subcategoría?'))) return;
     await eliminar('subcategoriasInventario', id);
     invalidarCache('subcategoriasInventario');
@@ -12218,7 +13431,7 @@ async function eliminarSubcategoria(id) {
 }
 
 function openModalTalle() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('form-talle').reset();
     document.getElementById('talle-id').value = '';
     document.getElementById('talle-modal-title').textContent = 'Nuevo Talle';
@@ -12226,10 +13439,10 @@ function openModalTalle() {
 }
 
 async function editarTalle(id) {
-    if (!puedeEditar()) return;
-    const t = await obtenerPorId('talles', Number(id));
+    if (!puedeEditar('editar')) return;
+    const t = await obtenerPorId('talles', id);
     if (!t) return;
-    document.getElementById('talle-id').value = t.id;
+    document.getElementById('talle-id').value = JSON.stringify(t.id);
     document.getElementById('talle-nombre').value = t.nombre;
     document.getElementById('talle-descripcion').value = t.descripcion || '';
     document.getElementById('talle-modal-title').textContent = 'Editar Talle';
@@ -12238,8 +13451,8 @@ async function editarTalle(id) {
 
 async function guardarTalleForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
-    const id = document.getElementById('talle-id').value;
+    const id = idInventarioDesdeCampo(document.getElementById('talle-id').value);
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
     const talle = {
         nombre: document.getElementById('talle-nombre').value.trim(),
         descripcion: document.getElementById('talle-descripcion').value.trim()
@@ -12254,7 +13467,7 @@ async function guardarTalleForm(e) {
         mostrarToast('Ya existe un talle con ese nombre.', 'error');
         return;
     }
-    if (id) talle.id = Number(id);
+    if (id) talle.id = id;
     await guardar('talles', talle);
     invalidarCache('talles');
     closeModal('modal-talle');
@@ -12263,15 +13476,29 @@ async function guardarTalleForm(e) {
 }
 
 async function eliminarTalle(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('eliminar')) return;
     const tallesArt = await getTodos('articuloTalles');
-    if (tallesArt.some(t => Number(t.talleId) === Number(id) && Number(t.stock) > 0)) {
+    const articulos = await getTodos('articulos');
+    const movimientos = await getTodos('movimientosInventario');
+    if (tallesArt.some(t => String(t.talleId) === String(id) && Number(t.stock) !== 0)
+        || articulos.some(a => Array.isArray(a.ubicaciones)
+            && a.ubicaciones.some(f => String(f.talleId) === String(id) && Number(f.cantidad || 0) !== 0))) {
         mostrarToast('No se puede eliminar un talle que tiene stock asociado.', 'error');
         return;
     }
+    if (movimientos.some(m => String(m.talleId) === String(id))) {
+        mostrarToast('No se puede eliminar un talle con movimientos históricos asociados.', 'error');
+        return;
+    }
     if (!(await mostrarConfirmacion('Eliminar Talle', '¿Eliminar este talle?'))) return;
-    for (const t of tallesArt.filter(t => Number(t.talleId) === Number(id))) {
+    for (const t of tallesArt.filter(t => String(t.talleId) === String(id))) {
         await eliminar('articuloTalles', t.id);
+    }
+    for (const art of articulos.filter(a => Array.isArray(a.ubicaciones)
+        && a.ubicaciones.some(f => String(f.talleId) === String(id)))) {
+        art.ubicaciones = art.ubicaciones.filter(f => String(f.talleId) !== String(id));
+        art.stockUnico = art.ubicaciones.reduce((s, f) => s + Number(f.cantidad || 0), 0);
+        await guardar('articulos', art);
     }
     await eliminar('talles', id);
     invalidarCache('talles');
@@ -12280,12 +13507,19 @@ async function eliminarTalle(id) {
 }
 
 async function listarEntregas() {
-    const [entregas, staff, competencias, detalles] = await Promise.all([
+    const [entregas, staff, competencias, detalles, articulosEntrega, tallesEntrega] = await Promise.all([
         getTodos('entregasInventario'),
         getTodos('staff'),
         getTodos('competencias'),
-        getTodos('detalleEntregas')
+        getTodos('detalleEntregas'),
+        getTodos('articulos'),
+        getTodos('talles')
     ]);
+    // Índices por id: se leen UNA vez, no por cada línea de entrega.
+    const staffPorId = new Map(staff.map(s => [Number(s.id), s]));
+    const competenciasPorId = new Map(competencias.map(c => [Number(c.id), c]));
+    const articulosPorId = new Map(articulosEntrega.map(a => [Number(a.id), a]));
+    const tallesPorId = new Map(tallesEntrega.map(t => [Number(t.id), t]));
 
     const filtroPersona = document.getElementById('filtro-entrega-persona').value;
     const filtroEvento = document.getElementById('filtro-entrega-evento').value;
@@ -12294,20 +13528,20 @@ async function listarEntregas() {
     const selPersona = document.getElementById('filtro-entrega-persona');
     const savedPer = selPersona.value;
     selPersona.innerHTML = '<option value="todas">Todas</option>';
-    staff.forEach(s => selPersona.innerHTML += `<option value="${s.id}">${s.nombre} ${s.apellido}</option>`);
+    staff.forEach(s => selPersona.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)} ${escapeHtml(s.apellido)}</option>`);
     selPersona.value = savedPer;
 
     const selEvento = document.getElementById('filtro-entrega-evento');
     const savedEv = selEvento.value;
     selEvento.innerHTML = '<option value="todos">Todos</option>';
-    competencias.forEach(c => selEvento.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+    competencias.forEach(c => selEvento.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selEvento.value = savedEv;
 
     let filtradas = entregas.filter(e => {
         if (filtroPersona !== 'todas' && String(e.personaId) !== String(filtroPersona)) return false;
         if (filtroEvento !== 'todos' && String(e.eventoId) !== String(filtroEvento)) return false;
         if (buscador) {
-            const pers = staff.find(s => Number(s.id) === Number(e.personaId));
+            const pers = staffPorId.get(Number(e.personaId));
             const persName = pers ? `${pers.nombre} ${pers.apellido}` : '';
             if (!persName.toLowerCase().includes(buscador)) return false;
         }
@@ -12323,9 +13557,9 @@ async function listarEntregas() {
     }
 
     for (const entrega of filtradas) {
-        const pers = staff.find(s => Number(s.id) === Number(entrega.personaId));
+        const pers = staffPorId.get(Number(entrega.personaId));
         const persName = pers ? `${pers.nombre} ${pers.apellido}` : 'ID: ' + entrega.personaId;
-        const comp = competencias.find(c => Number(c.id) === Number(entrega.eventoId));
+        const comp = competenciasPorId.get(Number(entrega.eventoId));
         const compName = comp ? comp.nombre : (entrega.eventoId ? 'ID: ' + entrega.eventoId : 'Sin evento');
 
         const detallesEntrega = detalles.filter(d => Number(d.entregaId) === Number(entrega.id));
@@ -12346,18 +13580,16 @@ async function listarEntregas() {
         `;
 
         for (const det of detallesEntrega) {
-            const articulos = await getTodos('articulos');
-            const art = articulos.find(a => Number(a.id) === Number(det.articuloId));
+            const art = articulosPorId.get(Number(det.articuloId));
             const artName = art ? art.nombre : 'ID: ' + det.articuloId;
             let talleText = '';
             if (det.talleId) {
-                const talles = await getTodos('talles');
-                const talle = talles.find(t => Number(t.id) === Number(det.talleId));
+                const talle = tallesPorId.get(Number(det.talleId));
                 if (talle) talleText = ` (${talle.nombre})`;
             }
             card.querySelector('.delivery-items').innerHTML += `
                 <div class="delivery-item">
-                    <span>${escapeHtml(artName)}${talleText}</span>
+                    <span>${escapeHtml(artName)}${escapeHtml(talleText)}</span>
                     <span class="item-qty">x${det.cantidad}</span>
                 </div>
             `;
@@ -12366,9 +13598,9 @@ async function listarEntregas() {
         card.innerHTML += `
             <div style="margin-top:0.75rem;padding-top:0.5rem;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;">
                 <span style="font-size:0.8rem;color:var(--text-secondary);">#${entrega.id}</span>
-                ${puedeEditar() ? `
+                ${puedeEditar('eliminar') ? `
                     <div style="display:flex;gap:0.5rem;">
-                        <button class="action-btn delete" onclick="eliminarEntrega(${entrega.id})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
+                        <button class="action-btn delete" onclick="eliminarEntrega(${Number(entrega.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
                     </div>
                 ` : ''}
             </div>
@@ -12378,7 +13610,7 @@ async function listarEntregas() {
 }
 
 async function openModalEntrega() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     const staff = await getTodos('staff');
     const competencias = await getTodos('competencias');
     const articulos = await getTodos('articulos');
@@ -12386,15 +13618,15 @@ async function openModalEntrega() {
     document.getElementById('form-entrega').reset();
     document.getElementById('entrega-id').value = '';
     document.getElementById('entrega-modal-title').textContent = 'Nueva Entrega de Indumentaria';
-    document.getElementById('entrega-fecha').value = new Date().toISOString().split('T')[0];
+    document.getElementById('entrega-fecha').value = fechaLocalISO();
 
     const selPersona = document.getElementById('entrega-persona');
     selPersona.innerHTML = '<option value="">Seleccione...</option>';
-    staff.forEach(s => selPersona.innerHTML += `<option value="${s.id}">${s.nombre} ${s.apellido}</option>`);
+    staff.forEach(s => selPersona.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)} ${escapeHtml(s.apellido)}</option>`);
 
     const selEvento = document.getElementById('entrega-evento');
     selEvento.innerHTML = '<option value="">Sin evento</option>';
-    competencias.forEach(c => selEvento.innerHTML += `<option value="${c.id}">${c.nombre}</option>`);
+    competencias.forEach(c => selEvento.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
 
     const container = document.getElementById('entrega-detalles-container');
     container.innerHTML = '';
@@ -12416,7 +13648,7 @@ async function agregarFilaEntrega() {
             <label>Artículo</label>
             <select class="entrega-articulo-select" required onchange="onCambioArticuloEntrega(this)">
                 <option value="">Seleccione...</option>
-                ${articulos.filter(a => a.activo !== false).map(a => `<option value="${a.id}">${a.codigo} - ${a.nombre}</option>`).join('')}
+                ${articulos.filter(a => a.activo !== false).map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.codigo)} - ${escapeHtml(a.nombre)}</option>`).join('')}
             </select>
         </div>
         <div class="form-group" style="flex:1;">
@@ -12482,7 +13714,7 @@ async function onCambioArticuloEntrega(select) {
 
         tallesDisponibles.forEach(t => {
             const stock = stockPorTalle.get(Number(t.id)) || 0;
-            talleSelect.innerHTML += `<option value="${t.id}">${t.nombre} (${stock})</option>`;
+            talleSelect.innerHTML += `<option value="${escapeHtml(t.id)}">${escapeHtml(t.nombre)} (${stock})</option>`;
         });
     } else {
         talleSelect.innerHTML = '<option value="">Sin talle</option>';
@@ -12500,7 +13732,7 @@ async function onCambioArticuloEntrega(select) {
                 + '<option value="__PERSONA__" data-nombre="__PERSONA__">👤 Asignación definitiva a persona (baja patrimonial)</option>'
                 + ubicaciones
                     .filter(u => String(u.nombre).trim().toLowerCase() !== 'depósito central')
-                    .map(u => `<option value="${u.id}" data-nombre="${escapeHtml(u.nombre)}">${escapeHtml(u.nombre)}</option>`)
+                    .map(u => `<option value="${escapeHtml(u.id)}" data-nombre="${escapeHtml(u.nombre)}">${escapeHtml(u.nombre)}</option>`)
                     .join('');
             const carreraOpt = Array.from(destinoSelect.options).find(o => String(o.dataset.nombre || '').trim().toLowerCase() === 'carrera');
             if (carreraOpt) destinoSelect.value = carreraOpt.value;
@@ -12525,7 +13757,7 @@ function eliminarFilaEntrega(btn) {
 
 async function guardarEntregaForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
 
     const personaId = document.getElementById('entrega-persona').value;
     if (!personaId) { mostrarToast('Debe seleccionar una persona.', 'error'); return; }
@@ -12545,6 +13777,8 @@ async function guardarEntregaForm(e) {
     // antes de guardar el encabezado, evitando entregas parciales.
     const idOrigenEntrega = await resolverUbicacionV9('Depósito Central');
     const articuloTalles = await getTodos('articuloTalles');
+    const filasValidadas = [];
+    const cantidadesAcumuladas = new Map();
     for (const row of rows) {
         const artSelV = row.querySelector('.entrega-articulo-select');
         const talleSelV = row.querySelector('.entrega-talle-select');
@@ -12552,11 +13786,22 @@ async function guardarEntregaForm(e) {
         const articuloIdV = artSelV.value;
         const talleIdV = talleSelV.value || null;
         const cantidadV = Number(cantInputV.value);
-        if (!articuloIdV || !cantidadV) continue;
+        if (!articuloIdV) { mostrarToast('Seleccioná un artículo para cada renglón de la entrega.', 'error'); return; }
+        if (!Number.isFinite(cantidadV) || cantidadV <= 0) {
+            mostrarToast('La cantidad de cada renglón debe ser un número mayor que cero.', 'error');
+            return;
+        }
         const artV = await obtenerPorId('articulos', Number(articuloIdV));
         if (!artV) { mostrarToast('Artículo no encontrado.', 'error'); return; }
+        if (artV.controlaTalles && !talleIdV) {
+            mostrarToast(`Seleccioná un talle para "${artV.nombre}".`, 'error');
+            return;
+        }
         // Corrección: resolver tipoBien heredado de la categoría (artículos legacy sin campo propio).
         const tipoBienValV9 = await resolverTipoBienArticuloV9(artV);
+        let destinoNombreEntrega = null;
+        let idDestinoEntrega = null;
+        let receptorNominal = null;
         if (tipoBienValV9 === 'bien_uso') {
             const destSelV = row.querySelector('.entrega-destino-select');
             if (!destSelV || !destSelV.value) {
@@ -12570,36 +13815,60 @@ async function guardarEntregaForm(e) {
                     mostrarToast('Debe escribir el nombre de la persona a quien se le asigna el artículo', 'error');
                     return;
                 }
+                receptorNominal = receptorInpV.value.trim();
+            } else {
+                const opcionDestino = destSelV.selectedOptions[0];
+                destinoNombreEntrega = opcionDestino ? (opcionDestino.dataset.nombre || '') : '';
+                if (!destinoNombreEntrega) {
+                    mostrarToast(`El destino seleccionado para "${artV.nombre}" no es válido.`, 'error');
+                    return;
+                }
+                idDestinoEntrega = await resolverUbicacionV9(destinoNombreEntrega);
             }
         }
 
         let stockDispV = obtenerStockUbicacionV9(artV, talleIdV ? Number(talleIdV) : null, idOrigenEntrega);
-        if (artV.controlaTalles && stockDispV === 0) {
-            const stockPorTalle = articuloTalles.find(t => Number(t.articuloId) === Number(artV.id) && Number(t.talleId) === Number(talleIdV));
-            if (stockPorTalle) stockDispV = Number(stockPorTalle.stock || 0);
+        if ((!Array.isArray(artV.ubicaciones) || artV.ubicaciones.length === 0)
+            && (!artV.sector || String(artV.sector).trim().toLowerCase() === 'depósito central')) {
+            if (artV.controlaTalles) {
+                const stockPorTalle = articuloTalles.find(t => Number(t.articuloId) === Number(artV.id) && Number(t.talleId) === Number(talleIdV));
+                stockDispV = stockPorTalle ? Number(stockPorTalle.stock || 0) : 0;
+            } else {
+                stockDispV = Number(artV.stockUnico || 0);
+            }
         }
-        if (cantidadV > stockDispV) {
-            mostrarToast(`Stock insuficiente para "${artV.nombre}" en Depósito Central. Disponible: ${stockDispV}`, 'error');
+        const claveStock = `${artV.id}|${talleIdV == null ? '' : Number(talleIdV)}`;
+        const cantidadAcumulada = (cantidadesAcumuladas.get(claveStock) || 0) + cantidadV;
+        cantidadesAcumuladas.set(claveStock, cantidadAcumulada);
+        if (cantidadAcumulada > stockDispV) {
+            mostrarToast(`Stock insuficiente para "${artV.nombre}" en Depósito Central. Disponible: ${stockDispV}, solicitado: ${cantidadAcumulada}.`, 'error');
             return;
         }
+        filasValidadas.push({
+            articuloId: Number(artV.id),
+            art: artV,
+            talleId: talleIdV ? Number(talleIdV) : null,
+            cantidad: cantidadV,
+            tipoBien: tipoBienValV9,
+            destinoNombre: destinoNombreEntrega,
+            destinoId: idDestinoEntrega,
+            receptorNominal
+        });
     }
 
     const entregaId = await guardar('entregasInventario', entrega);
+    if (entregaId === null || entregaId === undefined || !Number.isFinite(Number(entregaId))) {
+        mostrarToast('No se pudo guardar la entrega.', 'error');
+        return;
+    }
     entrega.id = Number(entregaId);
 
-    for (const row of rows) {
-        const artSelect = row.querySelector('.entrega-articulo-select');
-        const talleSelect = row.querySelector('.entrega-talle-select');
-        const cantInput = row.querySelector('.entrega-cantidad-input');
-
-        const articuloId = artSelect.value;
-        const talleId = talleSelect.value || null;
-        const cantidad = Number(cantInput.value);
-
-        if (!articuloId || !cantidad) continue;
-
-        const art = await obtenerPorId('articulos', Number(articuloId));
-        if (!art) { mostrarToast('Artículo no encontrado.', 'error'); return; }
+    const stockAplicadoEntrega = [];
+    const detallesGuardadosEntrega = [];
+    const movimientosGuardadosEntrega = [];
+    try {
+    for (const fila of filasValidadas) {
+        const { articuloId, art, talleId, cantidad, tipoBien, destinoNombre, destinoId, receptorNominal } = fila;
 
         // Regla de negocio: Consumible → 'consumo' (baja el total); Bien de Uso → 'transferencia_interna'
         // (resta de Depósito Central y suma en la ubicación destino elegida por el operador —
@@ -12614,33 +13883,30 @@ async function guardarEntregaForm(e) {
         //    Depósito Central y DISMINUYE el Stock Total patrimonial de forma definitiva; los
         //    datos del empleado quedan en motivo/observaciones para la auditoría.
         // Consumibles → 'consumo' (sin cambios).
-        const tipoBienArtEntregaV9 = await resolverTipoBienArticuloV9(art);
+        const tipoBienArtEntregaV9 = tipoBien;
         const esBienUsoEntrega = tipoBienArtEntregaV9 === 'bien_uso';
-        const destinoSelEntrega = esBienUsoEntrega ? row.querySelector('.entrega-destino-select') : null;
-        const esAsignacionNominalV9 = !!(esBienUsoEntrega && destinoSelEntrega && destinoSelEntrega.value === '__PERSONA__');
+        const esAsignacionNominalV9 = Boolean(esBienUsoEntrega && receptorNominal);
         const tipoMovEntrega = esBienUsoEntrega
             ? (esAsignacionNominalV9 ? 'baja' : 'transferencia_interna')
             : 'consumo';
-        const destinoNombreEntrega = esBienUsoEntrega
-            ? (esAsignacionNominalV9 ? null
-                : ((destinoSelEntrega && destinoSelEntrega.value && destinoSelEntrega.selectedOptions[0])
-                    ? (destinoSelEntrega.selectedOptions[0].dataset.nombre || 'Carrera')
-                    : 'Carrera'))
-            : null;
-        const idDestinoEntrega = (esBienUsoEntrega && !esAsignacionNominalV9) ? await resolverUbicacionV9(destinoNombreEntrega) : null;
+        const destinoNombreEntrega = esBienUsoEntrega && !esAsignacionNominalV9 ? destinoNombre : null;
+        const idDestinoEntrega = esBienUsoEntrega && !esAsignacionNominalV9 ? destinoId : null;
 
         // Ajuste de stock a través del helper unificado (aplica + recalcula totales derivados).
-        try {
-            await ajustarStockV9(Number(articuloId), talleId ? Number(talleId) : null, {
-                tipoMovimiento: tipoMovEntrega,
-                cantidad,
-                ubicacionOrigenId: idOrigenEntrega,
-                ubicacionDestinoId: idDestinoEntrega
-            });
-        } catch (e) {
-            mostrarToast(`No se pudo descontar stock de "${art.nombre}": ${e.message}`, 'error');
-            return;
-        }
+        await ajustarStockV9(Number(articuloId), talleId ? Number(talleId) : null, {
+            tipoMovimiento: tipoMovEntrega,
+            cantidad,
+            ubicacionOrigenId: idOrigenEntrega,
+            ubicacionDestinoId: idDestinoEntrega
+        });
+        stockAplicadoEntrega.push({
+            articuloId: Number(articuloId),
+            talleId: talleId ? Number(talleId) : null,
+            tipoMovimiento: tipoMovEntrega,
+            cantidad,
+            ubicacionOrigenId: idOrigenEntrega,
+            ubicacionDestinoId: idDestinoEntrega
+        });
 
         const detalle = {
             entregaId: entrega.id,
@@ -12648,12 +13914,16 @@ async function guardarEntregaForm(e) {
             talleId: talleId ? Number(talleId) : null,
             cantidad
         };
-        await guardar('detalleEntregas', detalle);
+        const detalleId = await guardar('detalleEntregas', detalle);
+        if (detalleId === null || detalleId === undefined || !Number.isFinite(Number(detalleId))) {
+            throw new Error(`No se pudo guardar el detalle de "${art.nombre}".`);
+        }
+        detallesGuardadosEntrega.push(Number(detalleId));
 
         // PASO 2-nominal: el nombre del receptor lo escribe el operador (texto libre) y queda
         // en 'observaciones' y en el campo indexable 'personaNombre' del movimiento de 'baja'.
         const receptorNominalV9 = esAsignacionNominalV9
-            ? ((row.querySelector('.entrega-receptor-input') || {}).value || '').trim()
+            ? receptorNominal
             : null;
         const motivoEntregaV9 = esAsignacionNominalV9
             ? `Asignación definitiva a ${receptorNominalV9}`
@@ -12663,9 +13933,11 @@ async function guardarEntregaForm(e) {
             ? `Entrega #${entrega.id} — Baja por asignación definitiva a: ${receptorNominalV9}`
             : `Entrega #${entrega.id} a persona: ${personaNombreRealV9 || 'Sin persona'}`;
 
-        await guardar('movimientosInventario', {
+        const movimientoEntrega = {
             articuloId: Number(articuloId),
             talleId: talleId ? Number(talleId) : null,
+            entregaId: entrega.id,
+            detalleEntregaId: Number(detalleId),
             tipoMovimiento: tipoMovEntrega,
             esIngreso: false,
             tipoBien: tipoBienArtEntregaV9,
@@ -12680,9 +13952,60 @@ async function guardarEntregaForm(e) {
             sectorDestino: destinoNombreEntrega,
             esTransferencia: esBienUsoEntrega && !esAsignacionNominalV9,
             usuarioId: currentUser ? currentUser.id : null,
-            fecha: new Date().toISOString().split('T')[0],
+            fecha: fechaLocalISO(),
             migradoV9: true
-        });
+        };
+        const movimientoId = await guardar('movimientosInventario', movimientoEntrega);
+        if (movimientoId === null || movimientoId === undefined || !Number.isFinite(Number(movimientoId))) {
+            throw new Error(`No se pudo registrar el movimiento de "${art.nombre}".`);
+        }
+        movimientosGuardadosEntrega.push(Number(movimientoId));
+    }
+    } catch (error) {
+        let stockRestaurado = true;
+        for (const operacion of stockAplicadoEntrega.reverse()) {
+            const inversa = operacion.tipoMovimiento === 'transferencia_interna'
+                ? {
+                    tipoMovimiento: 'transferencia_interna',
+                    cantidad: operacion.cantidad,
+                    ubicacionOrigenId: operacion.ubicacionDestinoId,
+                    ubicacionDestinoId: operacion.ubicacionOrigenId
+                }
+                : {
+                    tipoMovimiento: 'ingreso',
+                    cantidad: operacion.cantidad,
+                    ubicacionDestinoId: operacion.ubicacionOrigenId
+                };
+            try {
+                await ajustarStockV9(operacion.articuloId, operacion.talleId, inversa);
+            } catch (errorRestauracion) {
+                stockRestaurado = false;
+                console.error('Falló la compensación de stock de una entrega:', errorRestauracion);
+            }
+        }
+
+        let limpiezaCompleta = stockRestaurado;
+        if (stockRestaurado) {
+            for (const movimientoId of movimientosGuardadosEntrega.reverse()) {
+                try { await eliminar('movimientosInventario', movimientoId); }
+                catch (errorLimpieza) { limpiezaCompleta = false; console.error('No se pudo limpiar un movimiento de entrega incompleta:', errorLimpieza); }
+            }
+            for (const detalleId of detallesGuardadosEntrega.reverse()) {
+                try { await eliminar('detalleEntregas', detalleId); }
+                catch (errorLimpieza) { limpiezaCompleta = false; console.error('No se pudo limpiar un detalle de entrega incompleta:', errorLimpieza); }
+            }
+            try { await eliminar('entregasInventario', entrega.id); }
+            catch (errorLimpieza) { limpiezaCompleta = false; console.error('No se pudo limpiar el encabezado de entrega incompleta:', errorLimpieza); }
+        }
+        invalidarCache('entregasInventario');
+        invalidarCache('detalleEntregas');
+        invalidarCache('movimientosInventario');
+        invalidarCache('articulos');
+        invalidarCache('articuloTalles');
+        mostrarToast(limpiezaCompleta
+            ? `No se pudo completar la entrega; se restauró el stock y se limpiaron sus registros. ${error.message}`
+            : `La entrega quedó incompleta y no se pudo completar toda la compensación. Revisá stock y registros asociados. ${error.message}`, 'error');
+        return;
     }
 
     invalidarCache('entregasInventario');
@@ -12697,18 +14020,175 @@ async function guardarEntregaForm(e) {
 }
 
 async function eliminarEntrega(id) {
-    if (!puedeEditar()) return;
-    if (!(await mostrarConfirmacion('Eliminar Entrega', '¿Eliminar esta entrega? No se restaurará el stock automáticamente.'))) return;
+    if (!puedeEditar('eliminar')) return;
+    const entrega = await obtenerPorId('entregasInventario', Number(id));
+    if (!entrega) { mostrarToast('Entrega no encontrada.', 'error'); return; }
+    if (!(await mostrarConfirmacion('Eliminar Entrega', 'Se revertirá el stock de cada artículo. Si algún bien ya no está en el destino registrado, la eliminación se cancelará. ¿Continuar?'))) return;
 
-    const detalles = await getTodos('detalleEntregas');
-    for (const d of detalles.filter(d => Number(d.entregaId) === Number(id))) {
-        await eliminar('detalleEntregas', d.id);
+    const [todosDetalles, movimientos, articulos, articuloTalles, ubicaciones] = await Promise.all([
+        getTodos('detalleEntregas'),
+        getTodos('movimientosInventario'),
+        getTodos('articulos'),
+        getTodos('articuloTalles'),
+        getTodos('ubicacionesInventario')
+    ]);
+    const detalles = todosDetalles.filter(d => Number(d.entregaId) === Number(id));
+    const movimientosEntrega = movimientos.filter(m =>
+        Number(m.entregaId) === Number(id)
+        || (!m.entregaId && new RegExp(`^Entrega #${Number(id)}(?:\\s|—|$)`).test(String(m.observaciones || '')))
+    );
+    const pendientes = [...movimientosEntrega];
+    for (const detalle of detalles) {
+        const indice = pendientes.findIndex(m =>
+            Number(m.articuloId) === Number(detalle.articuloId)
+            && (m.talleId == null ? detalle.talleId == null : Number(m.talleId) === Number(detalle.talleId))
+            && Number(m.cantidad) === Number(detalle.cantidad)
+        );
+        if (indice < 0) {
+            mostrarToast('No se puede eliminar la entrega: falta un movimiento de stock asociado a uno de sus detalles.', 'error');
+            return;
+        }
+        detalle.movimientoReversionV9 = pendientes.splice(indice, 1)[0];
     }
-    await eliminar('entregasInventario', id);
+    if (pendientes.length > 0) {
+        mostrarToast('No se puede eliminar la entrega: hay movimientos asociados que no coinciden con sus detalles.', 'error');
+        return;
+    }
+
+    const planes = [];
+    const stockSimuladoPorArticulo = new Map();
+    for (const detalle of detalles) {
+        const mov = detalle.movimientoReversionV9;
+        let inversa;
+        try {
+            inversa = obtenerPlanReversionMovimientoV9(mov);
+        } catch (error) {
+            mostrarToast(`No se puede revertir la entrega: ${error.message}`, 'error');
+            return;
+        }
+        if (!inversa) {
+            mostrarToast('La entrega contiene un movimiento de solo registro, por lo que su stock no se puede revertir de forma segura.', 'error');
+            return;
+        }
+        let original;
+        try {
+            original = obtenerOperacionOriginalMovimientoV9(mov);
+        } catch (error) {
+            mostrarToast(`No se puede restaurar el estado original de la entrega: ${error.message}`, 'error');
+            return;
+        }
+        const idOrigen = inversa.ubicacionOrigenId == null ? null : await resolverUbicacionV9(inversa.ubicacionOrigenId);
+        const idDestino = inversa.ubicacionDestinoId == null ? null : await resolverUbicacionV9(inversa.ubicacionDestinoId);
+        const deltas = deltasMovimientoV9(inversa.tipoMovimiento, inversa.cantidad, idOrigen, idDestino);
+        if (!deltas) {
+            mostrarToast('No se puede revertir la entrega: sus ubicaciones no son válidas.', 'error');
+            return;
+        }
+
+        const articuloId = Number(detalle.articuloId);
+        const art = articulos.find(a => Number(a.id) === articuloId);
+        if (!art) { mostrarToast('No se puede revertir la entrega: falta uno de los artículos asociados.', 'error'); return; }
+        let stockSimulado = stockSimuladoPorArticulo.get(articuloId);
+        if (!stockSimulado) {
+            if (Array.isArray(art.ubicaciones) && art.ubicaciones.length > 0) {
+                stockSimulado = art.ubicaciones.map(f => ({ ...f }));
+            } else {
+                const ubicacionBase = await resolverUbicacionV9(art.sector || 'Depósito Central');
+                stockSimulado = art.controlaTalles
+                    ? articuloTalles.filter(t => Number(t.articuloId) === articuloId)
+                        .map(t => ({ ubicacionId: ubicacionBase, talleId: Number(t.talleId), cantidad: Number(t.stock || 0) }))
+                    : [{ ubicacionId: ubicacionBase, talleId: null, cantidad: Number(art.stockUnico || 0) }];
+            }
+        }
+        const stockSiguiente = simularEdicionMovimientoV9(stockSimulado, [{
+            deltas,
+            talleId: detalle.talleId == null ? null : Number(detalle.talleId)
+        }]);
+        if (!stockSiguiente) {
+            mostrarToast('No se puede eliminar la entrega: una de las ubicaciones ya no tiene stock suficiente para completar la reversión.', 'error');
+            return;
+        }
+        stockSimuladoPorArticulo.set(articuloId, stockSiguiente);
+        planes.push({ mov, inversa, original, articuloId, talleId: detalle.talleId });
+    }
+
+    const aplicados = [];
+    try {
+        for (const plan of planes) {
+            await ajustarStockV9(plan.articuloId, plan.talleId == null ? null : Number(plan.talleId), plan.inversa);
+            aplicados.push(plan);
+        }
+    } catch (error) {
+        let compensacionCompleta = true;
+        for (const plan of aplicados.reverse()) {
+            try {
+                await ajustarStockV9(plan.articuloId, plan.talleId == null ? null : Number(plan.talleId), plan.original);
+            } catch (errorCompensacion) {
+                compensacionCompleta = false;
+                console.error('Falló la compensación del rollback de una entrega:', errorCompensacion);
+            }
+        }
+        mostrarToast(compensacionCompleta
+            ? `No se pudo completar la reversión; el estado original se restauró. ${error.message}`
+            : `Falló la reversión y también su compensación. La entrega se conservó; verificá manualmente el stock. ${error.message}`, 'error');
+        return;
+    }
+
+    const registrosEliminados = [];
+    try {
+        for (const mov of movimientosEntrega) {
+            await eliminar('movimientosInventario', mov.id);
+            registrosEliminados.push({ store: 'movimientosInventario', item: { ...mov } });
+        }
+        for (const detalle of detalles) {
+            await eliminar('detalleEntregas', detalle.id);
+            const copiaDetalle = { ...detalle };
+            delete copiaDetalle.movimientoReversionV9;
+            registrosEliminados.push({ store: 'detalleEntregas', item: copiaDetalle });
+        }
+        await eliminar('entregasInventario', id);
+        registrosEliminados.push({ store: 'entregasInventario', item: { ...entrega } });
+    } catch (error) {
+        let stockRestaurado = true;
+        for (const plan of [...planes].reverse()) {
+            try {
+                await ajustarStockV9(plan.articuloId, plan.talleId == null ? null : Number(plan.talleId), plan.original);
+            } catch (errorRestauracion) {
+                stockRestaurado = false;
+                console.error('Falló la restauración del stock tras cancelar la eliminación de una entrega:', errorRestauracion);
+            }
+        }
+        let registrosRestaurados = true;
+        for (const registro of registrosEliminados.slice().reverse()) {
+            try {
+                const idRestaurado = await guardar(registro.store, registro.item);
+                if (idRestaurado === null || idRestaurado === undefined) {
+                    throw new Error(`No se pudo restaurar ${registro.store} #${registro.item.id}.`);
+                }
+            } catch (errorRestauracion) {
+                registrosRestaurados = false;
+                console.error('Falló la restauración de un registro de entrega:', errorRestauracion);
+            }
+        }
+        invalidarCache('detalleEntregas');
+        invalidarCache('entregasInventario');
+        invalidarCache('movimientosInventario');
+        invalidarCache('articulos');
+        invalidarCache('articuloTalles');
+        mostrarToast(stockRestaurado && registrosRestaurados
+            ? `No se pudo completar la eliminación; se restauraron el stock y los registros. ${error.message}`
+            : `Falló la eliminación y la compensación quedó incompleta. Verificá manualmente el stock y los registros. ${error.message}`, 'error');
+        return;
+    }
     invalidarCache('detalleEntregas');
     invalidarCache('entregasInventario');
-    mostrarToast('Entrega eliminada.');
+    invalidarCache('movimientosInventario');
+    invalidarCache('articulos');
+    invalidarCache('articuloTalles');
+    mostrarToast('Entrega eliminada y stock revertido.');
     listarEntregas();
+    listarMovimientosInventario();
+    listarArticulos();
 }
 
 // ====================================================================
@@ -12755,6 +14235,9 @@ function parsearMoneda(str) {
     } else if (cantidadPuntos > 1) {
         // Varios puntos representan separadores de miles: 1.234.567
         valor = valor.replace(/\./g, '');
+    } else if (/^-?[1-9]\d{0,2}\.\d{3}$/.test(valor)) {
+        // Un solo punto con exactamente 3 dígitos después: separador de miles (1.234 = 1234)
+        valor = valor.replace('.', '');
     }
 
     const limpio = valor.replace(/(?!^)-/g, '');
@@ -12763,13 +14246,24 @@ function parsearMoneda(str) {
 
 // Calcular los valores de una fila de personal
 function calcularValoresPersonal(bruto, cantidad) {
+    // Bruto o cantidad negativos no son válidos: se devuelve todo en 0 con la marca `invalido`
+    if (Number(bruto) < 0 || Number(cantidad) < 0) {
+        return { participacionACA: 0, sacMensualizado: 0, costoBase: 0, totalBruto: 0, contPatronales: 0, totalFila: 0, invalido: true };
+    }
     const participacionACA = bruto * TASA_PARTICIPACION_ACA;
     const sacMensualizado = bruto / 12;
     const costoBase = bruto + participacionACA + sacMensualizado;
     const totalBruto = costoBase * cantidad;
     const contPatronales = totalBruto * TASA_CONT_PATRONALES;
     const totalFila = totalBruto + contPatronales;
-    return { participacionACA, sacMensualizado, costoBase, totalBruto, contPatronales, totalFila };
+    return {
+        participacionACA: redondear2(participacionACA),
+        sacMensualizado: redondear2(sacMensualizado),
+        costoBase: redondear2(costoBase),
+        totalBruto: redondear2(totalBruto),
+        contPatronales: redondear2(contPatronales),
+        totalFila: redondear2(totalFila)
+    };
 }
 
 // Obtener el total de gastos de personal para una competencia
@@ -12778,10 +14272,10 @@ async function obtenerTotalPersonalCompetencia(compId) {
     const registros = await getTodos(STORE_PERSONAL);
     const registro = registros.find(r => Number(r.competenciaId) === Number(compId));
     if (!registro) return 0;
-    return registro.filas.reduce((sum, f) => {
+    return redondear2(registro.filas.reduce((sum, f) => {
         const calc = calcularValoresPersonal(Number(f.bruto) || 0, Number(f.cantidad) || 0);
         return sum + calc.totalFila;
-    }, 0);
+    }, 0));
 }
 
 // Cargar la vista de personal por competencia
@@ -12796,7 +14290,7 @@ async function cargarPersonalCompetencia() {
     competencias.sort((a, b) => new Date(b.fechaInicio) - new Date(a.fechaInicio));
     competencias.forEach(c => {
         const label = c.codigo ? `${c.codigo} - ${c.nombre}` : c.nombre;
-        selectComp.innerHTML += `<option value="${c.id}">${escapeHtml(label)}</option>`;
+        selectComp.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(label)}</option>`;
     });
     selectComp.value = savedComp;
 
@@ -12880,6 +14374,7 @@ async function renderizarTablaPersonalCompetencia() {
     });
 
     // Actualizar totales
+    totalGeneral = redondear2(totalGeneral);
     if (totalFilaEl) totalFilaEl.textContent = formatearMoneda(totalGeneral);
     if (totalEl) totalEl.textContent = formatearMoneda(totalGeneral);
 
@@ -12946,6 +14441,7 @@ function recalcularPersonalFila(e) {
     const bruto = parsearMoneda(brutoInput.value);
     const cantidad = Number(cantidadInput.value) || 0;
     const calc = calcularValoresPersonal(bruto, cantidad);
+    if (calc.invalido) mostrarToast('El bruto y la cantidad no pueden ser negativos.', 'error');
 
     tr.querySelectorAll('[data-calc]').forEach(cell => {
         const tipo = cell.dataset.calc;
@@ -12965,6 +14461,7 @@ function recalcularPersonalFila(e) {
         const calcRow = calcularValoresPersonal(brutoRow, cantRow);
         totalGeneral += calcRow.totalFila;
     });
+    totalGeneral = redondear2(totalGeneral);
     const totalFilaEl = document.getElementById('personal-comp-total-fila');
     const totalEl = document.getElementById('personal-comp-total');
     if (totalFilaEl) totalFilaEl.textContent = formatearMoneda(totalGeneral);
@@ -12973,7 +14470,7 @@ function recalcularPersonalFila(e) {
 
 // Guardar los datos de personal por competencia
 async function guardarPersonalCompetencia() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     const compId = document.getElementById('personal-comp-select').value;
     if (!compId) { mostrarToast('Seleccione una competencia.', 'warning'); return; }
 
@@ -12991,6 +14488,11 @@ async function guardarPersonalCompetencia() {
             cantidad: Number(cantidadInput.value) || 0
         });
     });
+
+    if (filas.some(f => f.bruto < 0 || f.cantidad < 0)) {
+        mostrarToast('El bruto y la cantidad no pueden ser negativos.', 'error');
+        return;
+    }
 
     const registros = await getTodos(STORE_PERSONAL);
     let registro = registros.find(r => Number(r.competenciaId) === Number(compId));
@@ -13046,7 +14548,13 @@ async function exportarPersonalCompetenciaExcel() {
 
     // Función para escapar HTML y prevenir inyección
     function escaparHTML(valor) {
-        return String(valor || '').replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>').replace(/"/g, '"');
+        return escapeHtml(valor);
+    }
+
+    // Texto libre en celda Excel: escapa HTML y neutraliza inyección de fórmulas
+    function escaparCeldaExcel(valor) {
+        const str = String(valor === null || valor === undefined ? '' : valor);
+        return escapeHtml(/^[=+\-@\t\r]/.test(str) ? "'" + str : str);
     }
 
     function formatearNumero(valor) {
@@ -13063,7 +14571,7 @@ async function exportarPersonalCompetenciaExcel() {
 
         const bg = idx % 2 === 0 ? '#ffffff' : '#f2f2f2';
         filasHtml += `<tr style="background:${bg};">
-            <td style="padding:6px;border:1px solid #ccc;">${escaparHTML(fila.nombre)}</td>
+            <td style="padding:6px;border:1px solid #ccc;">${escaparCeldaExcel(fila.nombre)}</td>
             <td style="padding:6px;border:1px solid #ccc;text-align:center;">${cantidad}</td>
             <td style="padding:6px;border:1px solid #ccc;text-align:right;">${formatearNumero(bruto)}</td>
             <td style="padding:6px;border:1px solid #ccc;text-align:right;">${formatearNumero(calc.participacionACA)}</td>
@@ -13103,7 +14611,7 @@ async function exportarPersonalCompetenciaExcel() {
 <body>
     <table>
         <tr><td colspan="9" class="titulo">PERSONAL POR COMPETENCIA</td></tr>
-        <tr><td colspan="9" class="subtitulo">${escaparHTML(comp.codigo || '')} - ${escaparHTML(comp.nombre)}</td></tr>
+        <tr><td colspan="9" class="subtitulo">${escaparCeldaExcel(comp.codigo || '')} - ${escaparCeldaExcel(comp.nombre)}</td></tr>
         <tr><td colspan="9"></td></tr>
         <tr>
             <td style="background:#e8e8e8;padding:4px;border:1px solid #ccc;font-weight:bold;">Días de Competencia</td>
@@ -13152,7 +14660,7 @@ async function actualizarGastoTotalCompetencia(compId) {
     if (!comp) return;
 
     // Guardar el total de personal en la competencia para integrarlo al total
-    comp.totalPersonal = totalPersonal;
+    comp.totalPersonal = redondear2(totalPersonal);
 
     // Sumar al gasto total de la competencia
     // Los gastos simples + detallados ya se calculan automáticamente
@@ -13339,7 +14847,7 @@ function actualizarFiltrosAlojamientos() {
     const provincias = [...new Set(alojamientosCache.map(a => a.provincia).filter(Boolean))].sort();
     const selProvValue = selProv.value;
     selProv.innerHTML = '<option value="todas">Todas</option>';
-    provincias.forEach(p => selProv.innerHTML += `<option value="${p}">${p}</option>`);
+    provincias.forEach(p => selProv.innerHTML += `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`);
     selProv.value = selProvValue;
 
     // Ciudades según la provincia seleccionada (o todas si 'todas')
@@ -13351,7 +14859,7 @@ function actualizarFiltrosAlojamientos() {
     ciudades.sort();
     const selCiudadValue = selCiudad.value;
     selCiudad.innerHTML = '<option value="todas">Todas</option>';
-    ciudades.forEach(c => selCiudad.innerHTML += `<option value="${c}">${c}</option>`);
+    ciudades.forEach(c => selCiudad.innerHTML += `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`);
     selCiudad.value = selCiudadValue;
 }
 
@@ -13374,7 +14882,7 @@ async function buscarAlojamientoPorCiudad() {
         contenedor.innerHTML = `
             <div class="alojamientos-empty">
                 <i class="fa-solid fa-hotel"></i>
-                <p>No se encontraron alojamientos para la ciudad "${ciudad}".</p>
+                <p>No se encontraron alojamientos para la ciudad "${escapeHtml(ciudad)}".</p>
             </div>`;
         return;
     }
@@ -13429,7 +14937,7 @@ async function listarAlojamientos() {
         contenedor.innerHTML = `
             <div class="alojamientos-empty">
                 <i class="fa-solid fa-hotel"></i>
-                <p>No hay alojamientos registrados. ${puedeEditar() ? 'Hacé clic en "Agregar Alojamiento".' : ''}</p>
+                <p>No hay alojamientos registrados. ${puedeEditar('crear') ? 'Hacé clic en "Agregar Alojamiento".' : ''}</p>
             </div>`;
         return;
     }
@@ -13469,16 +14977,16 @@ function renderizarAlojamientos(lista) {
         const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(direccionCompleta)}`;
 
         const accionVer = `
-            <button class="action-btn" onclick="verAlojamiento(${a.id})" title="Ver detalle" style="color:var(--accent-blue);"><i class="fa-solid fa-eye"></i></button>
+            <button class="action-btn" onclick="verAlojamiento(${Number(a.id)})" title="Ver detalle" style="color:var(--accent-blue);"><i class="fa-solid fa-eye"></i></button>
         `;
         const accionMaps = `
             <a href="${mapsUrl}" target="_blank" class="action-btn" title="Ver en Google Maps" style="color:var(--accent-green);"><i class="fa-solid fa-map-location-dot"></i></a>
         `;
-        const accionEditar = puedeEditar() ? `
-            <button class="action-btn" onclick="editarAlojamiento(${a.id})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
+        const accionEditar = puedeEditar('editar') ? `
+            <button class="action-btn" onclick="editarAlojamiento(${Number(a.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
         ` : '';
-        const accionEliminar = esAdmin() ? `
-            <button class="action-btn delete" onclick="eliminarAlojamiento(${a.id})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
+        const accionEliminar = puedeEditar('eliminar') ? `
+            <button class="action-btn delete" onclick="eliminarAlojamiento(${Number(a.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
         ` : '';
 
         card.innerHTML = `
@@ -13493,7 +15001,7 @@ function renderizarAlojamientos(lista) {
                     <div class="meta-item"><i class="fa-solid fa-map-pin"></i> ${escapeHtml(a.ciudad)}${a.provincia ? ', ' + escapeHtml(a.provincia) : ''}</div>
                     ${a.telefono ? `<div class="meta-item"><i class="fa-solid fa-phone"></i> ${escapeHtml(a.telefono)}</div>` : ''}
                     ${a.email ? `<div class="meta-item"><i class="fa-solid fa-envelope"></i> ${escapeHtml(a.email)}</div>` : ''}
-                    ${a.web ? `<div class="meta-item"><i class="fa-solid fa-globe"></i> <a href="${escapeHtml(a.web)}" target="_blank" style="color:var(--accent-blue);">${escapeHtml(a.web)}</a></div>` : ''}
+                    ${a.web ? `<div class="meta-item"><i class="fa-solid fa-globe"></i> ${urlSegura(a.web) ? `<a href="${escapeHtml(urlSegura(a.web))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-blue);">${escapeHtml(a.web)}</a>` : escapeHtml(a.web)}</div>` : ''}
                     ${a.cp ? `<div class="meta-item"><i class="fa-solid fa-hashtag"></i> CP: ${escapeHtml(a.cp)}</div>` : ''}
                 </div>
                 <div class="alojamiento-card-actions">
@@ -13512,7 +15020,7 @@ function renderizarAlojamientos(lista) {
 
 // Abrir modal para agregar un nuevo alojamiento
 function openModalAlojamiento() {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('crear')) return;
     document.getElementById('form-alojamiento').reset();
     document.getElementById('alojamiento-id').value = '';
     document.getElementById('alojamiento-modal-title').innerText = 'Agregar Alojamiento';
@@ -13525,7 +15033,7 @@ function openModalAlojamiento() {
 
 // Abrir modal para editar un alojamiento existente (usa caché en lugar de IndexedDB)
 async function editarAlojamiento(id) {
-    if (!puedeEditar()) return;
+    if (!puedeEditar('editar')) return;
     // Buscar en caché primero (mucho más rápido que IndexedDB)
     let a = alojamientosCache.find(x => Number(x.id) === Number(id));
     if (!a) {
@@ -13603,7 +15111,7 @@ async function verAlojamiento(id) {
         <div><strong>Código Postal:</strong> ${escapeHtml(a.cp || '-')}</div>
         <div><strong>Teléfono:</strong> ${escapeHtml(a.telefono || '-')}</div>
         <div><strong>Email:</strong> ${a.email ? `<a href="mailto:${escapeHtml(a.email)}" style="color:var(--accent-blue);">${escapeHtml(a.email)}</a>` : '-'}</div>
-        <div><strong>Sitio Web:</strong> ${a.web ? `<a href="${escapeHtml(a.web)}" target="_blank" style="color:var(--accent-blue);">${escapeHtml(a.web)}</a>` : '-'}</div>
+        <div><strong>Sitio Web:</strong> ${a.web ? (urlSegura(a.web) ? `<a href="${escapeHtml(urlSegura(a.web))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-blue);">${escapeHtml(a.web)}</a>` : escapeHtml(a.web)) : '-'}</div>
         <div><strong>Capacidad:</strong> ${a.capacidad ? `${a.capacidad} personas` : '-'}</div>
         <div><strong>Ubicación:</strong> <a href="${mapsUrl}" target="_blank" style="color:var(--accent-green);"><i class="fa-solid fa-map-location-dot"></i> Ver en Google Maps</a></div>
     `;
@@ -13651,9 +15159,9 @@ function restaurarBtnGuardarAlojamiento(id) {
 // y se notifique al usuario (éxito o error) de forma asíncrona y no bloqueante.
 async function guardarAlojamientoForm(e) {
     e.preventDefault();
-    if (!puedeEditar()) return;
-
     const id = document.getElementById('alojamiento-id').value;
+    if (!puedeEditar(id ? 'editar' : 'crear')) return;
+
     const btnGuardar = document.getElementById('alojamiento-btn-guardar');
     const nombre = document.getElementById('alojamiento-nombre').value.trim();
     const direccion = document.getElementById('alojamiento-direccion').value.trim();
@@ -13826,14 +15334,36 @@ async function obtenerListaPilotos() {
     }
 }
 
+// Mapas id -> nombre para mostrar competencia/categoría en la tabla (se arman en listarInscripciones).
+let inscripcionesMapas = { competencias: new Map(), categorias: new Map() };
+
+function poblarFiltrosInscripciones(competencias, categorias) {
+    const completar = (sel, items, textoTodas) => {
+        if (!sel) return;
+        const actual = sel.value;
+        sel.textContent = '';
+        const optTodas = document.createElement('option');
+        optTodas.value = '';
+        optTodas.textContent = textoTodas;
+        sel.appendChild(optTodas);
+        items.forEach(it => {
+            const opt = document.createElement('option');
+            opt.value = String(it.id);
+            opt.textContent = it.nombre || 'Sin nombre';
+            sel.appendChild(opt);
+        });
+        sel.value = [...sel.options].some(o => o.value === actual) ? actual : '';
+    };
+    completar(document.getElementById('filtro-competencia'), competencias, 'Todas las competencias');
+    completar(document.getElementById('filtro-categoria'), categorias, 'Todas las categorías');
+}
+
 async function listarInscripciones() {
     const tbody = document.getElementById('inscripciones-tbody');
     if (!tbody) return;
     const competenciaSel = document.getElementById('filtro-competencia');
     const categoriaSel = document.getElementById('filtro-categoria');
     const busquedaInput = document.getElementById('buscar-inscripcion');
-    const competenciaIdFiltro = competenciaSel ? competenciaSel.value : '';
-    const categoriaIdFiltro = categoriaSel ? categoriaSel.value : '';
     const busqueda = busquedaInput ? busquedaInput.value.trim().toLowerCase() : '';
 
     let todos = [];
@@ -13845,18 +15375,31 @@ async function listarInscripciones() {
         todos = [];
     }
 
-    const { competencias, categorias } = await sincronizarSelectoresFormulario();
-    const competenciaMap = new Map(competencias.map(c => [String(c.id), c]));
-    const categoriaMap = new Map(categorias.map(c => [String(c.id), c]));
+    const competencias = await obtenerCompetencias();
+    const categorias = await obtenerCategorias();
+    inscripcionesMapas = {
+        competencias: new Map(competencias.map(c => [String(c.id), c])),
+        categorias: new Map(categorias.map(c => [String(c.id), c]))
+    };
+    poblarFiltrosInscripciones(competencias, categorias);
+    const competenciaIdFiltro = competenciaSel ? competenciaSel.value : '';
+    const categoriaIdFiltro = categoriaSel ? categoriaSel.value : '';
 
     const filtrados = todos.filter(i => {
-        if (competenciaIdFiltro && i.competenciaId !== competenciaIdFiltro) return false;
-        if (categoriaIdFiltro && i.categoriaId !== categoriaIdFiltro) return false;
+        if (competenciaIdFiltro && String(i.competenciaId) !== competenciaIdFiltro) return false;
+        if (categoriaIdFiltro && String(i.categoriaId) !== categoriaIdFiltro) return false;
         if (!busqueda) return true;
         const linea = `${i.pilotoDni || ''} ${i.pilotoNombre || ''} ${i.pilotoApellido || ''} ${i.numeroKart || ''} ${i.concurrente || ''}`.toLowerCase();
         return linea.includes(busqueda);
     });
 
+    const totalPaginas = Math.max(1, Math.ceil(filtrados.length / inscripcionesPorPagina));
+    if (inscripcionesPaginaActual > totalPaginas) inscripcionesPaginaActual = totalPaginas;
+    inscripcionesCache = filtrados;
+
+    renderInscripcionPagina();
+    renderInscripcionPaginador(filtrados.length, totalPaginas);
+}
 
 function renderInscripcionPagina() {
     const tbody = document.getElementById('inscripciones-tbody');
@@ -13864,8 +15407,9 @@ function renderInscripcionPagina() {
     const corte = inscripcionesCache.slice((inscripcionesPaginaActual - 1) * inscripcionesPorPagina, inscripcionesPaginaActual * inscripcionesPorPagina);
 
     if (corte.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-secondary);padding:2rem;">No hay inscripciones coincidentes.</td></tr>';
-        document.getElementById('inscripciones-contador').textContent = '';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:2rem;">No hay inscripciones coincidentes.</td></tr>';
+        const contador = document.getElementById('inscripciones-contador');
+        if (contador) contador.textContent = '';
         return;
     }
 
@@ -13875,8 +15419,8 @@ function renderInscripcionPagina() {
         const piloto = p.pilotoNombre || p.pilotoApellido
             ? `${p.pilotoNombre || ''} ${p.pilotoApellido || ''}`.trim()
             : 'Piloto sin nombre';
-        const competencia = 'Cargando...';
-        const categoria = 'Cargando...';
+        const competencia = inscripcionesMapas.competencias.get(String(p.competenciaId))?.nombre || 'Competencia no encontrada';
+        const categoria = inscripcionesMapas.categorias.get(String(p.categoriaId))?.nombre || 'Categoría no encontrada';
         const numeroKart = p.numeroKart || '-';
         const estado = p.estadoInscripcion || 'pendiente';
         const estadoClase = estado === 'cancelada' ? 'badge badge-danger' : 'badge badge-warning';
@@ -13887,7 +15431,8 @@ function renderInscripcionPagina() {
         fragment.appendChild(tr);
     });
     tbody.appendChild(fragment);
-    document.getElementById('inscripciones-contador').textContent = `Mostrando ${Math.min(inscripcionesPaginaActual * inscripcionesPorPagina, inscripcionesCache.length)} de ${inscripcionesCache.length} inscripciones`;
+    const contador = document.getElementById('inscripciones-contador');
+    if (contador) contador.textContent = `Mostrando ${Math.min(inscripcionesPaginaActual * inscripcionesPorPagina, inscripcionesCache.length)} de ${inscripcionesCache.length} inscripciones`;
 }
 
 function renderInscripcionPaginador(total, totalPaginas) {
@@ -13912,15 +15457,9 @@ function cambiarPaginaInscripciones(direccion) {
     renderInscripcionPagina();
     renderInscripcionPaginador(inscripcionesCache.length, totalPaginas);
 }
-    const totalPaginas = Math.max(1, Math.ceil(filtrados.length / inscripcionesPorPagina));
-    if (inscripcionesPaginaActual > totalPaginas) inscripcionesPaginaActual = totalPaginas;
-    inscripcionesCache = filtrados;
-
-    renderInscripcionPagina();
 
 function openModalInscripcion() {
     if (!verificarPermiso(currentUser, 'inscripciones', 'crear')) return;
-    document.getElementById('inscripcion-btn-guardar').textContent = '<i class="fa-solid fa-save"></i> Guardar';
     document.getElementById('form-inscripcion').reset();
     document.getElementById('inscripcion-dni').value = '';
     document.getElementById('inscripcion-competencia').value = '';
@@ -13928,9 +15467,10 @@ function openModalInscripcion() {
     document.getElementById('inscripcion-numero-kart').value = '';
     document.getElementById('inscripcion-concurrente').value = '';
     document.getElementById('inscripcion-observaciones').value = '';
-    document.getElementById('inscripcion-btn-guardar').textContent = '<i class="fa-solid fa-save"></i> Guardar';
+    document.getElementById('inscripcion-btn-guardar').innerHTML = '<i class="fa-solid fa-save"></i> Guardar';
     const modal = document.getElementById('modal-inscripcion');
     if (modal) {
+        delete modal.dataset.inscripcionId;
         modal.style.display = 'block';
         poblarSelectoresInscripcion();
         poblarDatalistPilotos();
@@ -13965,8 +15505,24 @@ async function poblarDatalistPilotos() {
     ).join('');
 }
 
+function nuevoFecha() {
+    const d = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 function limpiarFormularioInscripcion() {
     document.getElementById('form-inscripcion').reset();
+    document.getElementById('inscripcion-dni').value = '';
+    document.getElementById('inscripcion-competencia').value = '';
+    document.getElementById('inscripcion-categoria').value = '';
+    document.getElementById('inscripcion-numero-kart').value = '';
+    document.getElementById('inscripcion-concurrente').value = '';
+    document.getElementById('inscripcion-observaciones').value = '';
+    document.getElementById('inscripcion-btn-guardar').innerHTML = '<i class="fa-solid fa-save"></i> Guardar';
+    const modal = document.getElementById('modal-inscripcion');
+    if (modal) delete modal.dataset.inscripcionId;
+}
 
 async function editarInscripcion(id) {
     if (!verificarPermiso(currentUser, 'inscripciones', 'editar')) return;
@@ -13985,7 +15541,7 @@ async function editarInscripcion(id) {
     if (categoriaSel) categoriaSel.value = inscripcion.categoriaId || '';
     const titulo = document.querySelector('.form-title');
     if (titulo) titulo.innerHTML = '<i class="fa-solid fa-id-card"></i> Editando Inscripción';
-    document.getElementById('inscripcion-btn-guardar').textContent = '<i class="fa-solid fa-check"></i> Actualizar';
+    document.getElementById('inscripcion-btn-guardar').innerHTML = '<i class="fa-solid fa-check"></i> Actualizar';
     const modal = document.getElementById('modal-inscripcion');
     if (modal) {
         modal.dataset.inscripcionId = id;
@@ -13995,27 +15551,16 @@ async function editarInscripcion(id) {
     }
 }
 
-function nuevoFecha() {
-    const d = new Date();
-    const p = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-    document.getElementById('inscripcion-dni').value = '';
-    document.getElementById('inscripcion-competencia').value = '';
-    document.getElementById('inscripcion-categoria').value = '';
-    document.getElementById('inscripcion-numero-kart').value = '';
-    document.getElementById('inscripcion-concurrente').value = '';
-    document.getElementById('inscripcion-observaciones').value = '';
-    document.getElementById('inscripcion-btn-guardar').textContent = '<i class="fa-solid fa-save"></i> Guardar';
-    limpiarModalInscripcion();
-}
-
 function cerrarModalInscripcion() {
     const modal = document.getElementById('modal-inscripcion');
+    if (modal) modal.style.display = 'none';
+}
 
 async function guardarInscripcion(e) {
     e.preventDefault();
-    if (!verificarPermiso(currentUser, 'inscripciones', 'crear') && !verificarPermiso(currentUser, 'inscripciones', 'editar')) return;
+    const modal = document.getElementById('modal-inscripcion');
+    const esEdicion = Boolean(modal && modal.dataset.inscripcionId);
+    if (!puedeEditar(esEdicion ? 'editar' : 'crear', 'inscripciones')) return;
 
     const competenciaSel = document.getElementById('inscripcion-competencia');
     const categoriaSel = document.getElementById('inscripcion-categoria');
@@ -14045,9 +15590,26 @@ async function guardarInscripcion(e) {
     const pilotoExiste = pilotos.some(p => String(p.dni) === String(pilotoDni));
     if (!pilotoExiste) { mostrarToast('El DNI ingresado no pertenece a ningún piloto registrado en el padrón.', 'error'); return; }
 
-    const modal = document.getElementById('modal-inscripcion');
-    const esEdicion = modal && modal.dataset.inscripcionId;
-    const id = esEdicion ? modal.dataset.inscripcionId : undefined;
+    // El id viaja como texto (dataset/onclick); los registros nuevos tienen id numérico,
+    // así que se normaliza para que guardar() ACTUALICE el existente y no cree un duplicado.
+    const idCrudo = esEdicion ? modal.dataset.inscripcionId : undefined;
+    const id = (idCrudo !== undefined && /^\d+$/.test(String(idCrudo))) ? Number(idCrudo) : idCrudo;
+    const previa = esEdicion ? await obtenerPorId('inscripciones', id) : null;
+
+    // Duplicado DNI + competencia + categoría (inscripcionesCache solo tiene las filtradas:
+    // se lee el store local completo; no cuenta las canceladas ni la propia al editar).
+    const inscripcionesLocales = await getTodos('inscripciones');
+    const yaInscripto = inscripcionesLocales.some(i =>
+        i.estadoInscripcion !== 'cancelada' &&
+        String(i.pilotoDni) === String(pilotoDni) &&
+        String(i.competenciaId) === String(competenciaId) &&
+        String(i.categoriaId) === String(categoriaId) &&
+        (!esEdicion || String(i.id) !== String(id))
+    );
+    if (yaInscripto) {
+        mostrarToast('El piloto ya está inscripto en esta competencia y categoría.', 'error');
+        return;
+    }
 
     const inscripcion = {
         id,
@@ -14059,9 +15621,9 @@ async function guardarInscripcion(e) {
         observaciones,
         pilotoNombre: '',
         pilotoApellido: '',
-        estadoInscripcion: esEdicion ? (await obtenerPorId('inscripciones', id))?.estadoInscripcion || 'pendiente' : 'pendiente',
-        fechaInscripcion: esEdicion ? (await obtenerPorId('inscripciones', id))?.fechaInscripcion || nuevoFecha() : nuevoFecha(),
-        createdAt: esEdicion ? (await obtenerPorId('inscripciones', id))?.createdAt || nuevoFecha() : nuevoFecha(),
+        estadoInscripcion: previa?.estadoInscripcion || 'pendiente',
+        fechaInscripcion: previa?.fechaInscripcion || nuevoFecha(),
+        createdAt: previa?.createdAt || nuevoFecha(),
         updatedAt: nuevoFecha(),
     };
 
@@ -14080,23 +15642,28 @@ async function guardarInscripcion(e) {
             (!esEdicion || String(i.id) !== String(id))
         );
         if (duplicados.length > 0) {
-            if (confirm('Este número de kart ya está asignado a otra inscripción en esta categoría. ¿Continuar?')) {
-                mostrarToast('ADVERTENCIA: ' + escapeHtml(numeroKart) + ' ya está registrado en esta categoría.', 'warning');
-            }
+            if (!confirm('Este número de kart ya está asignado a otra inscripción en esta categoría. ¿Continuar?')) return;
+            mostrarToast('ADVERTENCIA: ' + numeroKart + ' ya está registrado en esta categoría.', 'warning');
         }
     }
 
+    if (!id) delete inscripcion.id;
+
     try {
-        const result = await guardar('inscripciones', inscripcion);
-        if (!result || !result.ok) {
-            mostrarToast('Error al guardar la inscripción: ' + (result.motivo || 'Error desconocido'), 'error');
+        // guardar() devuelve el id del registro (no un {ok}); ante un fallo lanza.
+        const idGuardado = await guardar('inscripciones', inscripcion);
+        if (idGuardado === null || idGuardado === undefined) {
+            mostrarToast('Error al guardar la inscripción: persistencia no disponible.', 'error');
             return;
         }
         mostrarToast('Inscripción guardada correctamente.', 'success');
+        limpiarFormularioInscripcion();
         cerrarModalInscripcion();
         await listarInscripciones();
     } catch (err) {
         mostrarToast('Error inesperado al guardar: ' + (err?.message || err), 'error');
+    }
+}
 
 async function eliminarInscripcion(id) {
     if (!verificarPermiso(currentUser, 'inscripciones', 'eliminar')) return;
@@ -14107,6 +15674,21 @@ async function eliminarInscripcion(id) {
     await guardar('inscripciones', { ...inscripcion, estadoInscripcion: 'cancelada', updatedAt: nuevoFecha() })
         .then(() => { mostrarToast('Inscripción cancelada.', 'success'); listarInscripciones(); })
         .catch(() => mostrarToast('Error al cancelar.', 'error'));
+}
+
+async function sincronizarSelectoresFormulario() {
+    const competencias = await obtenerCompetencias();
+    const categorias = await obtenerCategorias();
+    const competenciaSel = document.getElementById('inscripcion-competencia');
+    if (competenciaSel) {
+        const actual = competenciaSel.value;
+        competenciaSel.innerHTML = '<option value="">Seleccionar competencia</option>' +
+            competencias.map(c =>
+                '<option value="' + escapeHtml(String(c.id)) + '">' + escapeHtml(c.nombre || 'Sin nombre') + '</option>'
+            ).join('');
+        if (actual) competenciaSel.value = actual;
+    }
+    return { competencias, categorias };
 }
 
 if (typeof window !== 'undefined') {
@@ -14124,28 +15706,3 @@ if (typeof window !== 'undefined') {
     window.eliminarInscripcion = eliminarInscripcion;
 }
 // ==================== FIN INSCIPCIONES ====================
-    }
-}
-    if (modal) modal.style.display = 'none';
-}
-    renderInscripcionPaginador(filtrados.length, totalPaginas);
-}
-
-async function sincronizarSelectoresFormulario() {
-    const competencias = await obtenerCompetencias();
-    const categorias = await obtenerCategorias();
-    const competenciaSel = document.getElementById('inscripcion-competencia');
-    const categoriaSel = document.getElementById('inscripcion-categoria');
-    const busca = document.getElementById('buscar-inscripcion');
-    if (competenciaSel) {
-        competenciaSel.innerHTML = '<option value="">Seleccionar competencia</option>' +
-            competencias.map(c =>
-                '<option value="' + escapeHtml(String(c.id)) + '">' + escapeHtml(c.nombre || 'Sin nombre') + '</option>'
-            ).join('');
-    }
-    if (busca) {
-        busca.value = '';
-        inscripcionesPaginaActual = 1;
-    }
-    return { competencias, categorias };
-}

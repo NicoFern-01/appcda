@@ -28,6 +28,7 @@ const VIEW_IDS = [
   'penalidades',
   'autorizaciones',
   'inscripciones',
+  'funcion-control-aav',
   'alojamiento',
   'categorias-circuitos',
   'configuracion'

@@ -29,7 +29,8 @@ export const CATALOGO_MODULOS = Object.freeze([
   { id: 'penalidades',            nombre: 'Penalidades',                   icono: 'fa-gavel',           orden: 16, funciones: ['ver', 'crear', 'editar', 'eliminar'] },
   { id: 'autorizaciones',         nombre: 'Autorizaciones',                icono: 'fa-file-signature',  orden: 17, funciones: ['ver', 'crear', 'editar', 'eliminar'] },
   { id: 'inscripciones',          nombre: 'Inscripciones',                 icono: 'fa-ticket',          orden: 18, funciones: ['ver', 'crear', 'editar', 'eliminar'] },
-  { id: 'alojamiento',            nombre: 'Alojamiento',                   icono: 'fa-hotel',           orden: 19, funciones: ['ver', 'crear', 'editar', 'eliminar'] },
+  { id: 'funcion-control-aav',    nombre: 'Funcion control AAV',           icono: 'fa-scale-balanced',  orden: 18.5, funciones: ['ver', 'crear', 'eliminar'] },
+  { id: 'alojamiento',            nombre: 'Alojamiento',                  icono: 'fa-hotel',           orden: 19, funciones: ['ver', 'crear', 'editar', 'eliminar'] },
   { id: 'categorias-circuitos',   nombre: 'Categorías y Circuitos',        icono: 'fa-flag-checkered',  orden: 20, funciones: ['ver', 'crear', 'editar', 'eliminar'] },
   { id: 'configuracion',          nombre: 'Configuración',                 icono: 'fa-gear',            orden: 21, funciones: ['ver'], soloAdmin: true }
 ]);

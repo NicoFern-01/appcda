@@ -14,12 +14,10 @@ import { createHash, randomBytes } from 'node:crypto';
 const E2E_USER = (process.env.CDA_E2E_USER || '').trim();
 const E2E_PASSWORD = process.env.CDA_E2E_PASSWORD || '';
 
-// Falla ruidosamente y ANTES de levantar el navegador si falta la configuración,
-// en lugar de reportar un falso "PASS" por un login que nunca ocurrió.
-test.skip(
-  !E2E_USER || !E2E_PASSWORD,
-  'Faltan CDA_E2E_USER / CDA_E2E_PASSWORD en el entorno (ver .env). No se ejecutan pruebas E2E.'
-);
+// NOTA: antes había aquí un `test.skip(!E2E_USER || !E2E_PASSWORD, ...)` a nivel
+// de archivo. Omitía TAMBIÉN la regresión XSS de mostrarToast, que no usa
+// credenciales (solo carga la página), dejándola sin ejecutar sin motivo. La guarda
+// de credenciales vive ahora dentro del test de login, el único que las necesita.
 
 /**
  * Replica el formato de hash local de db.js: `sha256$<saltHex>$<sha256(salt+pass)>`.
@@ -75,6 +73,9 @@ test.describe('Red de seguridad E2E — appcda', () => {
     test.skip(true,
       'DESACTIVADO: este test mutaba la cuenta real de Firebase Auth en produccion ' +
       '(migracion local -> createUserWithEmailAndPassword). Reactivar con emulador de Firebase.');
+    // Guarda de credenciales (aplica solo si se reactiva el test de arriba).
+    test.skip(!E2E_USER || !E2E_PASSWORD,
+      'Faltan CDA_E2E_USER / CDA_E2E_PASSWORD en el entorno (ver .env).');
 
     const erroresConsola = [];
     const erroresPagina = [];

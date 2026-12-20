@@ -118,4 +118,57 @@ test.describe('XSS S1b/S1e — render real', () => {
     expect(dialogDisparado, 'Se disparó un diálogo (XSS ejecutado)').toBe(false);
     expect(erroresPagina, `Excepciones JS:\\n${erroresPagina.join('\\n')}`).toEqual([]);
   });
+
+  test('Inventario: el tipo de movimiento malicioso se muestra como texto', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForFunction(() => typeof window.listarMovimientosInventario === 'function');
+
+    await page.evaluate(async () => {
+      window.getTodos = async (store) => {
+        if (store === 'movimientosInventario') {
+          return [{ id: 1, articuloId: 1, tipoMovimiento: '<img src=x onerror=alert(1)>', cantidad: 1, fecha: '2026-01-01' }];
+        }
+        if (store === 'articulos') return [{ id: 1, nombre: 'Artículo de prueba' }];
+        if (store === 'staff') return [];
+        return [];
+      };
+      window.currentUser = { id: 'e2e', nombre: 'E2E', rol: 'admin', permisos: null };
+      window.puedeEditar = () => false;
+      document.getElementById('app-main').style.display = 'flex';
+      const login = document.getElementById('login-screen');
+      if (login) login.style.display = 'none';
+      await window.listarMovimientosInventario();
+    });
+
+    const result = await page.evaluate(() => {
+      const container = document.getElementById('movimientos-list');
+      return { images: container.querySelectorAll('img').length, text: container.textContent };
+    });
+    expect(result.images).toBe(0);
+    expect(result.text).toContain('<img src=x onerror=alert(1)>');
+  });
+
+  test('Inventario: una ubicación con comillas no puede inyectar atributos en opciones', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForFunction(() => typeof window.actualizarSelectoresUbicaciones === 'function');
+
+    await page.evaluate(async () => {
+      window.getTodos = async (store) => store === 'ubicacionesInventario'
+        ? [{ id: 1, nombre: 'Sector" onmouseover="alert(1)', activo: true }]
+        : [];
+      await window.actualizarSelectoresUbicaciones();
+    });
+
+    const resultado = await page.evaluate(() => {
+      const option = document.querySelector('#articulo-sector option[value*="Sector"]');
+      return {
+        opcionesConEvento: document.querySelectorAll('#articulo-sector option[onmouseover]').length,
+        valor: option && option.value,
+        texto: option && option.textContent
+      };
+    });
+    expect(resultado.opcionesConEvento).toBe(0);
+    expect(resultado.valor).toBe('Sector" onmouseover="alert(1)');
+    expect(resultado.texto).toBe('Sector" onmouseover="alert(1)');
+  });
 });

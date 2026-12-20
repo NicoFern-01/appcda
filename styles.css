@@ -3854,3 +3854,14 @@ input[type="file"]:hover {
     }
 }
 
+/* ---- Funcion control AAV ---- */
+.aav-estado-ok { color: #166534; background: #dcfce7; font-weight: 600; }
+.aav-estado-error { color: #991b1b; background: #fee2e2; font-weight: 600; }
+.aav-estado-na { color: #4b5563; background: #e5e7eb; }
+.aav-archivos-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.aav-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
+.aav-kpi { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 0.75rem 1rem; }
+.aav-kpi strong { display: block; font-size: 1.4rem; }
+.aav-kpi span { color: var(--text-secondary); font-size: 0.8rem; }
+.aav-detalle { max-width: 360px; font-size: 0.8rem; color: var(--text-secondary); }
+

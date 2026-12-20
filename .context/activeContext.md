@@ -2,6 +2,112 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 20/12/2026 (h): pendientes etapa 6 — timeouts de nube, ventana de lápidas, reglas acotadas — VERIFICADO
+- **persistenceService.js**: `conLimiteNube` (10 s, override `__CDA_LIMITE_NUBE_MS__`) en setDoc/deleteDoc/lápidas/batch de pilotos/avisos `meta/cambios`; `_syncAbortadaPorRed` corta la sync completa tras el primer timeout; la cola de borrados pendientes se corta al primer timeout y conserva el resto. `cargarLapidas` lee solo lápidas de los últimos 90 días (`VENTANA_LAPIDAS_MS`): ahorra lecturas (un equipo offline >90 días podría resucitar borrados; aceptado).
+- **db.js**: el renovador del lease se detiene a los 10 min.
+- **firestore.rules** (emulador 1124/1124): borrado de competencias, grupos en cascada (staff/personal/designaciones), `detalleGastos`/`adjuntos` delete por editar, forma de `auditoria_cache`.
+- **app.js** (agente coder): redondeo a 2 decimales, fechas locales (`fechaLocalISO`), `parsearMoneda` (miles), negativos rechazados en personal, cascadas hijos-primero, bloqueo al borrar categoría/piloto en uso, ids escapados/Number en atributos, permiso editar en importar padrón, inscripción duplicada (DNI+competencia+categoría), `duplicarFilaGasto` sin compartir adjuntos.
+- **Tests**: suite completa s8a 165 passed / 1 skipped / 3 failed; los 3 eran de test, no de producto, y ya corregidos: `designaciones-personal` (carrera: una recarga tardía re-renderiza el formulario → espera de arranque `__CDA_ARRANQUE__` + espera de formulario estable; 3/3), `inscripciones` (d) (7/7), `sync-incremental-s5c` (j) (lápida del test era vieja, fuera de la ventana de 90 días → ts reciente; 10/10). `persistencia-timeouts.spec.js` pasó en la suite. Falta re-correr la suite completa una vez más.
+- **Pendiente / decisión del usuario**: restore de backup no marca sync pendiente; negativos en borrador de rendición; `gInventario` demasiado amplio para eliminar; `esAdminAncla` sin `email_verified`; `secretosGlobal` legible por editor/supervisor; ~311 innerHTML sin auditar; CSP aún con unsafe-inline. Nada desplegado ni commiteado.
+
+## Sesión 20/12/2026 (g): ETAPA 6 pendientes (app.js) — SIN EJECUTAR (tests escritos, a correr)
+
+- **app.js**: helpers `redondear2` y `fechaLocalISO` (tope del archivo); redondeo en calcularTotalFila, recalcularTodosLosTotales, total del detalle al guardar, calcularValoresPersonal/obtenerTotalPersonalCompetencia/totalPersonal; fechas de día con `fechaLocalISO()` (nombres de archivo y timestamps sin tocar); parsearMoneda: `1.234` = miles (regex `^-?[1-9]\d{0,2}\.\d{3}$`); personal rechaza negativos (guardar con toast; calcularValoresPersonal devuelve `invalido:true` en ceros); eliminarCompetencia/eliminarStaff borran hijos y luego el padre; eliminarCategoria bloquea por gastos/inscripciones activas; eliminarPiloto bloquea por inscripciones activas (error de lectura aborta); importarPadronPilotos exige 'editar' en 'listado-pilotos'; guardarInscripcion rechaza duplicado DNI+competencia+categoría (lee getTodos local); duplicarFilaGasto copia adjuntos sin id/detalleGastoId; ids en onclick con `Number()` y en value/option con `escapeHtml`.
+- **Test**: `tests/etapa6-pendientes.spec.js`.
+- **Cuota**: sin lecturas/escrituras nuevas relevantes (+1 lectura local de inscripciones/gastos por borrado de categoría/piloto y por guardado de inscripción: IndexedDB, no Firestore).
+
+## Sesión 20/12/2026 (f): PILOTOS — sync completa con FUSIÓN + escritura diferencial — VERIFICADO (suite 140 passed + backup 8/8)
+
+- **Problema**: la sync completa subía la lista local entera y borraba lotes de la nube que no estuvieran en local (un equipo con datos viejos pisaba lo de otro) y reescribía todos los lotes (~15 escrituras/edición con 3000 pilotos); la lectura lexicográfica (lote_10 antes que lote_2) reordenaba posiciones.
+- **Cambio** (`src/services/persistenceService.js`): `sincronizarPilotosFusionados` (parte de la nube; local gana solo si estrictamente más nuevo o empate con contenido distinto; local ausente en nube se sube salvo lápida >= updatedAt o importación de padrón posterior no vista), `planificarLotesPilotos` (solo lotes cambiados), `docsDePilotosOrdenados` (orden numérico), `guardarPilotosDesdeNubeSinLimpiar` (put sin clear), `sincronizarCambioPilotoEnNube` ahora diferencial, `eliminar` de piloto escribe lápida `borrados/pilotos__<id>`, `sincronizarPilotosConFirestore` (importación de padrón) marca `importadoEn` en los lotes y `cda_padron_import_ts` local. Descarga de pilotos: solo baja lo estrictamente más nuevo (antes un empate disparaba clear()+put de todo).
+- **Cuota**: escrituras por edición ~15 → ~1; sync sin cambios ~15 → 0; lecturas iguales (1 por lote por sync completa); +1 escritura por piloto borrado (lápida).
+- **Tests**: `tests/pilotos-fusion.spec.js` (15 casos: equipo viejo/nuevo, nube vacía, local vacío, sin cambios, versiones, lápidas, importación, orden numérico, eliminar, docs legados, error de lectura); fake con snapshots inmutables. `backup-restore-s4b.spec.js`: abrirApp espera el arranque (tope 4 s) y la aserción compara contra el estado previo (la siembra de categorías por defecto competía con el test).
+- **Riesgos conocidos**: piloto creado offline antes de una importación de padrón de otro equipo se descarta (updatedAt <= importadoEn); si falla la lápida un equipo viejo podría resubir el piloto borrado; lotes legados sin `total` se reescriben una vez.
+
+## Sesión 20/12/2026 (e): ETAPA 6 + revisión general — VERIFICADO (suite 126 passed, 1 skipped, 0 failed)
+
+4 revisores de solo lectura (sync/persistencia, app.js+seguridad, reglas vs cliente, funcionalidad/pruebas). Arreglado y verificado:
+- **Inscripciones** (app.js final): módulo roto desde commit f720881 (fragmentos mezclados: tabla vacía, funciones no globales, ReferenceError en onclick, `guardar` esperaba `{ok}` pero devuelve id). Reconstruido en orden; id de edición normalizado a número (evita duplicado); kart duplicado con confirm cancelado ya no guarda. Backup del original en scratchpad (`app.js.before-inscripciones`). Test nuevo `tests/inscripciones.spec.js`.
+- **Rendiciones**: filas eliminadas ya no reaparecen (se borran de detalleGastos+adjuntos al guardar con éxito); guard de doble clic; no sale del editor si falla. **Inventario**: guardarMovimientoForm revierte stock si falla el guardado + guard doble envío. **AAV**: guarda primero y poda después; sin permiso eliminar no poda (toast). Tests: `tests/rendiciones-bugs.spec.js`, control-aav (e3).
+- **Persistencia**: el onSnapshot de pilotos ya no hace clear() con snapshot vacío / hasPendingWrites / cda_sync_pendiente; db.js: `onblocked` (aviso) y `onversionchange` (cierra conexión).
+- **Reglas** (emulador 1118/1118): `borrados` y `meta/cambios` con ts ≤ ahora+10 min (+ id ≤100, ts>0); `pilotos` docId solo `lote_N`.
+- **PENDIENTE / propuestas (no aplicadas)**: setDoc/deleteDoc offline pueden colgar la sync (timeout + tope de lease); pilotos sync completa reescribe todos los lotes y no fusiona; lápidas nunca se purgan (cargarLapidas lee todo en cada sync completa); restaurar backup no marca sync pendiente; redondeo a 2 decimales en totales y fechas en UTC (afecta pasadas las 21 h AR); parsearMoneda "1.234"; reglas: grupos gCompetencias/gInventario demasiado amplios para eliminar, cascada de borrado con permisos granulares, auditoria_cache sin validar forma, esAdminAncla sin email_verified (confirmar que la cuenta ancla existe en Auth), get() de perfil en reglas puede sumar lecturas (medir en consola de uso), IDs sin escapar en onclick/atributos (Number()/escapeHtml), eliminarCompetencia/Staff borra padre antes que hijos, importar padrón exige solo 'crear'.
+
+## Sesión 19/12/2026 (d): arreglos de revisión (rendiciones, inventario, AAV) + specs — SIN EJECUTAR (luego verificado en la sesión (e))
+
+- **app.js**: (1) `ejecutarGuardadoRendicion` borra de `detalleGastos` (y `adjuntos`) los ids de `_idsDetalleOriginales` (se llena en `editarRendicion`, se limpia en `nuevaRendicion`) que ya no están en `detallesActuales`, solo tras guardar bien todo; (2) flag `_guardandoRendicion`, botones Guardar deshabilitados, y solo sale del editor si `guardadoOk`; (3) `guardarMovimientoForm` ahora es wrapper (flag `_guardandoMovimiento` + submit deshabilitado) de `_guardarMovimientoFormImpl`; si falla `guardar('movimientosInventario')` revierte el stock con `_inversaAjusteStockMovV9` y deja el modal abierto; (4) `guardarComparativaAav`: guarda primero y poda después, solo con permiso 'eliminar' (si no, toast de aviso y la nueva queda igual).
+- **Cuota**: sin lecturas/escrituras nuevas salvo 1 delete + 1 lápida por fila de gasto borrada (+1 `getTodos('adjuntos')` cacheado solo si hubo filas borradas).
+- **Tests**: nuevos `tests/rendiciones-bugs.spec.js` y `tests/inscripciones.spec.js`; `tests/control-aav.spec.js` suma (e3). Pendiente correrlos.
+
+## Sesión 19/12/2026 (c): "Funcion control AAV" (Pilotos, último hijo) — VERIFICADO
+
+**Verificación real (Opus):** `node --check` OK (app.js, db.js, service, viewManager, schemaValidator, main.js); `vite build` OK; `tests/control-aav.spec.js` 12/12; suite completa 110 passed, 1 skipped (login), el único fallo (e) fue un bug real de layout (columna Acciones del historial, `table-layout:fixed !important` global) → anchos explícitos en `<th>` de index.html + `white-space` en app.js; re-run 12/12. Reglas: `match /comparativasAav` (permiso 'funcion-control-aav': crear/eliminar) añadido a firestore.rules, emulador 1111/1111 (matriz 960 casos incluye la colección). Cuota: 1 escritura por comparativa, 0 lecturas extra, tope 20 en historial, doc ≤850 KB (recorte con `recortadoNube`), sin archivos crudos. PENDIENTE: desplegar reglas (`npm run deploy:rules`, con OK del usuario); nada commiteado.
+
+- **Qué**: compara Base AAV / CDA / WEB por número de factura (AAV es la base; "igual" si coincide con ALGUNA fuente). Resultado en tabla (50/pág.), KPIs, export CSV (`;`, BOM) y XLS (HTML coloreado), historial de hasta 20 comparativas.
+- **Persistencia/cuota**: store `comparativasAav` (DB_VERSION 22, keyPath `id` string `aav_<ts>_<4>`), 1 doc compacto por comparativa (`formato:'compacto-v1'`, cada fila = UN string con TAB porque Firestore no admite arrays anidados). 1 escritura por guardado, 0 lecturas extra (historial = lectura local `soloLocal`). >850 KB → solo filas con diferencia/no encontradas (`recortadoNube:true`, `filasOmitidas`), mismo doc en local y nube. La 21ª pide confirmación y borra la más antigua (1 borrado + 1 lápida).
+- **Archivos**: `src/services/controlAavService.js` (nuevo, funciones puras), `src/main.js` (expone `__CDA_MODULES__.controlAav`), `app.js` (bloque "FUNCION CONTROL AAV" tras `eliminarAutorizacion`), `index.html` (`#view-funcion-control-aav`), `styles.css` (`.aav-*`), `db.js` (solo V22), `src/utils/permisosUtil.js` (orden 18.5; ver/crear/eliminar), `src/services/viewManager.js`, `src/views/index.js`, `src/services/schemaValidator.js` (valida `comparativasAav`), `tests/control-aav.spec.js` (nuevo), `tests/menu.spec.js` (submenú Pilotos ahora 5 hijos + test nuevo).
+- **Pendiente**: ejecutar `tests/control-aav.spec.js` y `tests/menu.spec.js`; reglas de Firestore para `comparativasAav` ya presentes en `firestore.rules` (desplegar con el resto).
+
+## Sesión 19/12/2026: AUDITORÍA POR ETAPAS (0-5) — seguridad, persistencia, escalabilidad
+
+> **Estado: TODO LOCAL, SIN DESPLEGAR ni commitear.** Reglas de Firestore sin publicar. Leer esta sección
+> en vez de releer el proyecto. Reglas del proyecto en `CLAUDE.md` (raíz): **cuidar cuota diaria y espacio
+> del plan gratuito Firebase Spark en todo cambio que toque Firebase** (sin Blaze: sin Cloud Functions).
+
+### Etapas hechas
+- **0 Línea base** de pruebas. **1 Reglas y secretos:** `firestore.rules` endurecidas (`puedeLeerDatos`, `secretosGlobal`);
+  la API key de Serper pasa de `configuracionGlobal` a `secretosGlobal/serper` (migra cuando el admin pulsa "Guardar" en Configuración).
+- **2 Auth/permisos:** anti-suplantación (`perfilEsDeEstaCuenta`: el `email` del perfil `usuarios/{id}` debe coincidir con el de la sesión;
+  perfiles sin `email` pierden acceso al desplegar). Admin ancla `admin@controlcda.com` (reglas + `authCredentials.js`).
+  **H8:** permisos por módulo en reglas (`permiso(modulo, accion)`, grupos `gCompetencias`…; comodín de escritura cerrado, solo `auditoria_cache`).
+- **3 XSS:** `urlSegura()` (antepone https:// a dominios sin esquema), `escapeHtml` en listados/selects/detalles, Excel anti-fórmulas,
+  `abrirArchivoAdjunto` endurecido, `importarTodo` valida antes de borrar, `firebase_config` solo del proyecto propio (db.js `sanearConfigFirebaseLocal`
+  + `guardarYConectarFirebase`), CSP por meta (`object-src 'none'`, `base-uri`, `script-src` con hosts) y SRI en Chart.js 4.6.3 / Font Awesome / XLSX.
+- **Usuarios:** editar un usuario existente NO cambia su contraseña (Firebase Auth no lo permite desde el cliente): el formulario lo rechaza.
+  Botón de la llave en la barra lateral = "Cambiar mi contraseña" (re-autentica + `updatePassword`; funciones expuestas en `__CDA_FIREBASE_RUNTIME__`).
+  **Diferido:** que el admin cambie contraseñas ajenas sin Blaze (opción A: cuenta rotada con dominio alias; opción B: script local con Admin SDK).
+  Borrar un perfil deja la cuenta huérfana en Auth (desactivar en vez de borrar).
+- **4 Persistencia:** pilotos ya no borran la nube (`sincronizarCambioPilotoEnNube`, merge por id); borrados con cola `cda_borrados_pendientes`
+  + **lápidas** en colección `borrados` (regla nueva; nunca borran datos presentes en la nube); `guardar/eliminar` resuelven al commit real de la
+  transacción; backup completo (todos los stores salvo `usuarios`/`auditoria_cache`, con `__meta`) y `importarTodo` atómico (una transacción);
+  padrón de pilotos: sube a la nube primero y reemplaza local después; cascadas: competencia con rendiciones se bloquea, staff/competencia borran
+  designaciones/personal; categoría/circuito en uso se bloquean; respaldo en localStorage `cda_backup_migracion_*` antes de migraciones.
+- **5 Escalabilidad (HECHA, suite 88 ok / 1 omitida):** 9 arreglos seguros (sin cambiar modelo de datos): no reescribir registros iguales en sync
+  (empate de versión+fecha: sube solo si el contenido difiere), 1 lectura por colección (snapshots reutilizados), throttle 20 min + lease 90 s entre pestañas
+  (`cda_ultima_sync_ok`, `cda_sync_pendiente`, `cda_sync_lease`; login explícito y `sincronizarAhora` fuerzan; equipo nuevo/IndexedDB vacío/pendiente siempre sincronizan),
+  arranque no bloqueante (`window.__CDA_ARRANQUE__` = sync inicial → datos por defecto → migraciones V9/V10/V14 → evento `firebase-sync-complete`),
+  debounce 300 ms en 8 buscadores, N+1 fuera de bucles, no mutar caché, tope de adjuntos 700 KB (no se embeben en `detalleGastos`), XLSX bajo demanda (`cargarXLSX()`, con SRI).
+  Bug corregido en revisión: `_syncEnCurso` quedaba pegado si la sync retornaba antes del primer await (db.js `_dispararSincronizacion`); poda de respaldos de migración ahora por etiqueta.
+  Costo por sync: lecturas ≈ D+P+L (antes 2D+2P+L), escrituras solo registros nuevos/más nuevos/distintos (antes ≈ todos); como máximo 1 sync automática / 20 min / equipo.
+  Pendiente (no hecho): los lotes de pilotos se reescriben en cada sync completa (updatedAt: Date.now()) y la sync completa reemplaza los lotes de la nube con el local (merge de pilotos requiere autorización);
+  cada guardado de rendición reescribe todos sus adjuntos en el store `adjuntos`; `duplicarFilaGasto` comparte el array de adjuntos (posible bug previo).
+  Tests de la página usan el Firestore real sin sesión (escrituras denegadas): `sync-cuota-s5a` instala un runtime inerte con `addInitScript`.
+  **Requieren autorización (NO hechos):** sync incremental por `updatedAt`, purga de lápidas, migrar adjuntos embebidos, adjuntos a Storage, merge de pilotos en sync completa.
+
+### Archivos tocados (auditoría)
+`firestore.rules`, `app.js`, `db.js`, `index.html`, `CLAUDE.md` (nuevo), `src/services/persistenceService.js`, `schemaValidator.js`, `viewManager.js`.
+Tests nuevos: `serper-config`, `xss-stage3`, `hardening-stage3b`, `cambiar-password`, `persistence-s4a`, `backup-restore-s4b`, `cascadas-s4c`, `inventory-flow`
+(+ `sync-cuota-s5a` y `rendimiento-s5b` de la etapa 5). Suite Playwright al cierre de etapa 4: 79 tests (1 omitida: login).
+Batería de reglas (emulador, **fuera del repo**): 1066/1066 en `…\scratchpad\rules-test\` (`rules.test.mjs`, `run-rules.ps1`, JDK 25 + firebase-tools 15).
+
+### Pendiente de DESPLIEGUE (orden)
+1. Verificar que **cada doc de `usuarios` tenga `email`** igual al email de login. 2. Revisar en consola Firebase si "Enable create (sign-up)" está activo.
+3. Publicar la app (funciona con reglas viejas). 4. `npm run deploy:rules` **solo con OK explícito del usuario**. 5. Admin: Configuración → Guardar (migra clave Serper).
+6. Probar con viewer/editor/admin. Rollback: `git show HEAD:firestore.rules > firestore.rules` y redesplegar.
+Las reglas de `borrados` (lápidas) van en el mismo deploy; sin ellas las lápidas fallan y quedan en cola.
+
+### Trucos de entorno (Windows)
+Bash falla (Git Bash no lanza): usar PowerShell. Vite/Playwright lanzados dentro de un comando mueren al terminar: lanzar un `.ps1` con `Start-Process pwsh -File`
+y sondear con esperas < 30 s. **No definir `CDA_E2E_*`** (el test de login antiguo mutaba producción). Etapas siguientes: 6 funcionalidad/pruebas, 7 dependencias/despliegue, 8 consolidación.
+
+## Sesión 19/12/2026 (b): ETAPA 5C — sync incremental por aviso (sin botón, bajo tráfico)
+
+- **Qué**: doc único `meta/cambios` ({ts, origen≤40, stores:{store:ts}}) escrito con debounce 2,5 s tras guardar/eliminar; cada equipo lo escucha (`onSnapshot`), ignora su propio eco (`cda_dispositivo_id`), agrupa 1,5 s y consulta `where('updatedAt','>',cursor)` solo en los stores avisados. Cursor `cda_cursor_<store>` = max updatedAt − 2 min, nunca retrocede; se fija tras cada sync completa. Borrados remotos vía `borrados` (ts > `cda_cursor_borrados`, +1 getDoc que confirma ausencia en la nube). Excluye pilotos (listener propio), usuarios, borrados, meta. Docs sin `updatedAt` solo llegan por sync completa.
+- **Archivos**: `src/services/persistenceService.js` (bloque incremental), `db.js` (`_iniciarEscuchaCambios` tras sync inicial y `sincronizarAhora`), `firestore.rules` (`match /meta/{docId}` solo `cambios`, `match /borrados/{docId}`), `tests/sync-incremental-s5c.spec.js` (10 tests).
+- **Cuota estimada**: ≤300 escrituras extra/día; ~4-5 lecturas por aviso por equipo receptor (~4,8k–6k lecturas/día con 5 equipos y 300 guardados/día).
+- **Pruebas**: reglas en emulador 1081/1081 OK; suite completa 97 passed, 1 skipped (login, intencional), 1 failed → test (e) tenía el cursor inicial más nuevo que lápida−2min (el cursor nunca retrocede por diseño); se corrigió el escenario del test (no la aserción) y el spec 5C quedó 10/10.
+- **Pendiente**: desplegar con `npm run deploy:rules` (solo con OK explícito). Nada desplegado ni commiteado. Siguiente: "Funcion control AAV" (esperar confirmación del usuario).
+
 ## Sesión 10/06/2026 (10): ECC (Everything Claude Code) — catálogo de skills evaluado para Cline (sin instalar)
 
 > Tarea del usuario: usar la skill `find-skills` para explorar el repo ECC y **identificar**

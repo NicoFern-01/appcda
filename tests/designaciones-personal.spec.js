@@ -4,6 +4,8 @@ async function prepararModulo(page, query = '', rol = 'admin') {
   const mes = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
   await page.goto(`/${query}`);
   await page.waitForFunction(() => !!window.__CDA_MODULES__?.designacionesPersonal);
+  // Esperar el arranque (migraciones/seeds): una recarga tardía re-renderiza el formulario y borra lo tipeado.
+  await page.evaluate(() => Promise.race([window.__CDA_ARRANQUE__, new Promise((r) => setTimeout(r, 6000))]));
   if (query) await expect(page.locator('#login-screen')).toBeVisible();
 
   await page.evaluate(({ mesActual, rolActual }) => {
@@ -67,6 +69,16 @@ test.describe('Designación de Personal', () => {
     await expect(page.locator('#designaciones-mes')).toHaveValue(mes);
     await expect(page.locator('#designaciones-competencia')).toHaveValue('comp-1');
     await expect(page.locator('.designacion-card')).toContainText('Ana Prueba');
+
+    // Esperar a que el formulario no se vuelva a renderizar (una carga tardía lo reemplaza y borra lo tipeado).
+    await expect.poll(async () => {
+      await page.evaluate(() => {
+        const f = document.querySelector('.designaciones-assign-form');
+        if (f && !f.__estable) f.__estable = true;
+      });
+      await page.waitForTimeout(700);
+      return page.evaluate(() => !!document.querySelector('.designaciones-assign-form')?.__estable);
+    }, { timeout: 15000 }).toBe(true);
 
     const formulario = page.locator('.designaciones-assign-form');
     await formulario.locator('select').selectOption('staff-1');

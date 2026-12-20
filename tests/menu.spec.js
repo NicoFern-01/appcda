@@ -250,9 +250,9 @@ test.describe('Menú lateral — submenús desplegables', () => {
     page.on('pageerror', (err) => erroresPagina.push(err.message));
     await prepararMenu(page);
 
-    // 1) El submenú de Pilotos ahora tiene CUATRO hijos (incluye Inscripciones en blanco).
+    // 1) El submenú de Pilotos tiene CINCO hijos (Funcion control AAV es el último).
     const items = await page.locator('#submenu-pilotos .submenu-item').allTextContents();
-    expect(items).toEqual(['Listado de Pilotos', 'Penalidades', 'Autorizaciones', 'Inscripciones']);
+    expect(items).toEqual(['Listado de Pilotos', 'Penalidades', 'Autorizaciones', 'Inscripciones', 'Funcion control AAV']);
 
     // 2) Navegación a la vista y campos esperados de la planilla.
     await page.locator('#menu-pilotos').click();
@@ -425,7 +425,7 @@ test.describe('Menú lateral — submenús desplegables', () => {
     await expect(page.locator('#autorizaciones-table-body')).toContainText(CAT2);
     const verArchivos = page.locator('#autorizaciones-table-body a:has-text("Ver Archivos")');
     await expect(verArchivos).toHaveCount(1);
-    await expect(verArchivos).toHaveAttribute('href', 'drive.google.com/drive/folders/ejemplo');
+    await expect(verArchivos).toHaveAttribute('href', 'https://drive.google.com/drive/folders/ejemplo');
     await expect(verArchivos).toHaveAttribute('target', '_blank');
 
     // 5) El formulario se limpia para la próxima carga.
@@ -533,14 +533,39 @@ test.describe('Menú lateral — submenús desplegables', () => {
       // OJO: el stub es global (todas las stores pasan por acá, incluidos los
       // seeds de arranque como circuitos). Se registra el store para filtrar.
       window.abrirTransaccionDefensiva = (_db, storeName, _modo) => {
+        const store = {
+          get: (id) => {
+            const request = {};
+            setTimeout(() => {
+              const registro = window.__CDA_PUTS__.find((p) => p.store === storeName && String(p.item.id) === String(id));
+              request.result = registro && registro.item;
+              if (typeof request.onsuccess === 'function') request.onsuccess();
+            }, 0);
+            return request;
+          },
+          // Como el IndexedDB real: el reemplazo del padrón hace clear() + put() en una transacción.
+          clear: () => {
+            window.__CDA_PUTS__ = window.__CDA_PUTS__.filter((p) => p.store !== storeName);
+            const request = {};
+            setTimeout(() => { if (typeof request.onsuccess === 'function') request.onsuccess({ target: { result: undefined } }); }, 0);
+            return request;
+          },
+          put: (item) => {
+            window.__CDA_PUTS__.push({ store: storeName, item: Object.assign({}, item) });
+            const request = { result: item.id };
+            setTimeout(() => {
+              if (typeof request.onsuccess === 'function') request.onsuccess({ target: { result: item.id } });
+            }, 0);
+            return request;
+          },
+        };
         const tx = {
-          objectStore: () => ({
-            put: (item) => { window.__CDA_PUTS__.push({ store: storeName, item: Object.assign({}, item) }); },
-          }),
+          objectStore: () => store,
           oncomplete: null, onerror: null, onabort: null,
         };
-        // La promesa de la transacción observa `oncomplete`: resolverlo en microtarea.
-        setTimeout(() => { if (typeof tx.oncomplete === 'function') tx.oncomplete(); }, 0);
+        // Semántica real: `oncomplete` llega DESPUÉS de que respondieron las solicitudes
+        // de la transacción (guardar() ahora resuelve recién al commit).
+        setTimeout(() => { if (typeof tx.oncomplete === 'function') tx.oncomplete(); }, 20);
         return tx;
       };
       window.openDB = async () => ({});
@@ -824,6 +849,70 @@ test.describe('Menú lateral — submenús desplegables', () => {
 // no incluye una acción, el checkbox no se renderiza y además
 // normalizarPermisos() la descarta al persistir.
 test.describe('Control de usuarios — matriz de permisos', () => {
+  test('La navegación del dashboard respeta el permiso ver del módulo destino', async ({ page }) => {
+    await prepararMenu(page);
+
+    await page.evaluate(() => {
+      const usuario = {
+        id: 'e2e-permisos',
+        nombre: 'E2E',
+        rol: 'editor',
+        permisos: {
+          dashboard: { ver: true },
+          competencias: { ver: true, crear: true, editar: false, eliminar: false },
+          gastos: { ver: false, crear: false, editar: false, eliminar: false },
+        },
+      };
+      window.currentUser = usuario;
+      window.__CDA_MODULES__.vistas.renderizarMenuLateral(usuario);
+      window.__CDA_MODULES__.vistas.aplicarControlDeAcceso(usuario.rol);
+    });
+
+    await expect(page.locator('.dashboard-link-card[data-target-view="gastos"]')).toBeHidden();
+    await expect(page.locator('.dashboard-link-card[data-target-view="competencias"]')).toBeVisible();
+    await expect(page.locator('.menu-item[data-view="gastos"]')).toHaveCount(0);
+    await expect(page.locator('.menu-item[data-view="competencias"]')).toHaveCount(1);
+  });
+
+  test('Las acciones CRUD se consultan por separado según los permisos del módulo activo', async ({ page }) => {
+    await prepararMenu(page);
+
+    const permisos = await page.evaluate(() => {
+      const usuario = {
+        id: 'e2e-permisos',
+        nombre: 'E2E',
+        rol: 'editor',
+        permisos: {
+          dashboard: { ver: true },
+          competencias: { ver: true, crear: true, editar: false, eliminar: false },
+        },
+      };
+      window.currentUser = usuario;
+      window.__CDA_MODULES__.vistas.switchView('competencias');
+      window.__CDA_MODULES__.vistas.aplicarControlDeAcceso(usuario.rol);
+      return ['crear', 'editar', 'eliminar'].map((accion) =>
+        window.__CDA_MODULES__.vistas.puedeEditar(accion)
+      );
+    });
+
+    expect(permisos).toEqual([true, false, false]);
+    await expect(page.locator('#btn-toggle-calendario')).toBeVisible();
+    await expect(page.locator('#view-competencias button[data-permission-actions="crear"]')).toBeVisible();
+
+    await page.evaluate(() => {
+      window.currentUser.permisos.competencias = {
+        ver: true,
+        crear: false,
+        editar: true,
+        eliminar: false,
+      };
+      window.__CDA_MODULES__.vistas.aplicarControlDeAcceso(window.currentUser.rol);
+    });
+
+    await expect(page.locator('#btn-toggle-calendario')).toBeVisible();
+    await expect(page.locator('#view-competencias button[data-permission-actions="crear"]')).toBeHidden();
+  });
+
   test('Listado de Pilotos ofrece las 4 acciones para tildar (igual que Alojamiento)', async ({ page }) => {
     await prepararMenu(page);
 
@@ -845,5 +934,21 @@ test.describe('Control de usuarios — matriz de permisos', () => {
     expect(await accionesDe('alojamiento')).toEqual(['ver', 'crear', 'editar', 'eliminar']);
     // El dashboard "Pilotos" (solo lectura) NO cambia.
     expect(await accionesDe('pilotos')).toEqual(['ver']);
+    // Funcion control AAV: solo Ver, Crear (ejecutar/guardar) y Eliminar (sin Editar).
+    expect(await accionesDe('funcion-control-aav')).toEqual(['ver', 'crear', 'eliminar']);
+  });
+
+  test('Pilotos > Funcion control AAV es el último hijo del submenú y abre su vista', async ({ page }) => {
+    const erroresPagina = await prepararMenu(page);
+
+    const items = await page.locator('#submenu-pilotos .submenu-item').allTextContents();
+    expect(items[items.length - 1]).toBe('Funcion control AAV');
+
+    await page.locator('#menu-pilotos').click();
+    await page.locator('.submenu-item[data-view="funcion-control-aav"]').click();
+    await expect(page.locator('#view-funcion-control-aav')).toHaveClass(/active/);
+    await expect(page.locator('#view-funcion-control-aav .page-title')).toHaveText('Funcion control AAV');
+    await expect(page.locator('.submenu-item[data-view="funcion-control-aav"]')).toHaveClass(/active/);
+    expect(erroresPagina).toEqual([]);
   });
 });

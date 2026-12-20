@@ -41,6 +41,19 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/usuarios/$(miId())).data;
     }
 
+    // ANTI-SUPLANTACION. El perfil se busca por la parte local del email
+    // (`miId()`), pero eso NO identifica a nadie por si solo: el alta de cuentas
+    // de Firebase Auth esta abierta (la app crea usuarios desde el cliente) y no
+    // se exige verificar el correo, asi que cualquiera puede registrar
+    // `admin@otro-dominio.com` y obtendria el perfil `usuarios/admin`.
+    // Se exige que el email COMPLETO de la sesion sea el que el admin guardo en
+    // el perfil (la app siempre lo guarda: construirDocPerfil). Si el perfil no
+    // tiene `email`, la evaluacion falla y el acceso se DENIEGA (fallo seguro).
+    function perfilEsDeEstaCuenta() {
+      return miPerfil().email is string
+          && miPerfil().email.lower() == miEmail();
+    }
+
     // ============================================================
     // CUENTAS ADMINISTRADORAS ANCLA
     // ============================================================
@@ -65,7 +78,8 @@ service cloud.firestore {
 
     function esAdmin() {
       return esAdminAncla() ||
-             (signedIn() && miPerfil() != null && miPerfil().rol == 'admin' && miPerfil().activo == true);
+             (signedIn() && miPerfil() != null && perfilEsDeEstaCuenta()
+              && miPerfil().rol == 'admin' && miPerfil().activo == true);
     }
 
     // Roles que pueden escribir datos operativos. La app tiene perfiles
@@ -75,6 +89,7 @@ service cloud.firestore {
     function puedeEscribirDatos() {
       return signedIn()
           && miPerfil() != null
+          && perfilEsDeEstaCuenta()
           && miPerfil().activo == true
           && miPerfil().rol in ['admin', 'editor', 'supervisor'];
     }
@@ -86,6 +101,7 @@ service cloud.firestore {
     function puedeLeerOperativo() {
       return signedIn()
           && miPerfil() != null
+          && perfilEsDeEstaCuenta()
           && miPerfil().activo == true
           && miPerfil().rol in ['admin', 'editor', 'viewer', 'supervisor'];
     }
@@ -95,6 +111,97 @@ service cloud.firestore {
     function puedeEscribirOperativo() {
       return puedeEscribirDatos();
     }
+
+    // LECTURA de datos de la app para quien tenga acceso REAL: perfil activo con
+    // rol operativo, o cuenta administradora ancla (que puede no tener perfil).
+    // Reemplaza al `signedIn()` a secas: la API key de Firebase es publica y el
+    // alta de cuentas Auth esta habilitada (la app crea usuarios desde el
+    // cliente), asi que `signedIn()` NO prueba que la persona sea un usuario
+    // autorizado de Control CDA.
+    function puedeLeerDatos() {
+      return esAdminAncla() || puedeLeerOperativo();
+    }
+
+    // ============================================================
+    // PERMISOS POR MODULO (replica de la matriz del cliente)
+    // ============================================================
+    // El cliente (permisosUtil.js / app.js:obtenerPermisosEfectivos) decide que
+    // puede hacer cada usuario por MODULO y ACCION (ver/crear/editar/eliminar),
+    // pero eso solo oculta botones: sin estas reglas, cualquier usuario activo con
+    // rol operativo podia escribir cualquier coleccion desde la consola del
+    // navegador. Estas funciones repiten EXACTAMENTE el calculo del cliente:
+    //   1. admin                          -> todo.
+    //   2. perfil con `permisos` no vacio -> mandan SIEMPRE sobre el preset; un
+    //      modulo ausente no concede nada, salvo 'designaciones-personal', que
+    //      cae al preset del rol (normalizarPermisos).
+    //   3. sin `permisos`                 -> preset del rol (DICCIONARIO_ROLES).
+    // Si se cambia la matriz en permisosUtil.js, hay que cambiarla tambien aqui
+    // (y correr la bateria de reglas: tests/firestore-rules).
+    // `'permisos' in miPerfil()`: los perfiles heredados pueden no traer el
+    // campo; sin esta guarda, leerlo daria error y denegaria a editores legitimos.
+    function tienePermisosGranulares() {
+      return 'permisos' in miPerfil()
+          && miPerfil().permisos is map
+          && miPerfil().permisos.size() > 0;
+    }
+
+    function presetDelRolPermite(modulo, accion) {
+      return (miPerfil().rol == 'editor'
+              && !(modulo in ['dashboard', 'estadisticas-personal', 'configuracion'])
+              && (accion in ['ver', 'crear', 'editar']
+                  || (accion == 'eliminar' && modulo == 'designaciones-personal')))
+          || (miPerfil().rol == 'supervisor' && modulo == 'designaciones-personal')
+          || (miPerfil().rol == 'viewer' && accion == 'ver');
+    }
+
+    // PRECONDICION: solo se usa DESPUES de `puedeEscribirDatos()` (perfil activo,
+    // email coincidente, rol admin/editor/supervisor). Por eso no repite esas
+    // comprobaciones: cada grupo g*() evalua varios modulos y repetirlas en cada
+    // termino agota el limite de expresiones por peticion de las reglas, que
+    // entonces DENIEGA (se detecto en el emulador con grupos de 3+ modulos).
+    function permiso(modulo, accion) {
+      return miPerfil().rol == 'admin'
+          || (tienePermisosGranulares()
+              ? (modulo in miPerfil().permisos
+                  ? (miPerfil().permisos[modulo] is map
+                     && miPerfil().permisos[modulo].get('ver', false) == true
+                     && miPerfil().permisos[modulo].get(accion, false) == true)
+                  : (modulo == 'designaciones-personal'
+                     && presetDelRolPermite(modulo, accion)))
+              : presetDelRolPermite(modulo, accion));
+    }
+
+    // ---- Grupos de modulos que escriben cada coleccion ----
+    // Los flujos de la app CRUZAN modulos (una entrega ajusta el stock de
+    // articulos; borrar una competencia borra sus gastos y limpia el staff;
+    // eliminar un talle toca articulos...). Cada coleccion se puede escribir con
+    // la accion correspondiente en CUALQUIERA de los modulos que la escriben.
+    // Mapa derivado de las llamadas a guardar/eliminar de app.js y servicios.
+    function gCategorias(a)   { return permiso('categorias-circuitos', a) || permiso('gastos', a) || permiso('autorizaciones', a); }
+    function gCircuitos(a)    { return permiso('categorias-circuitos', a); }
+    function gStaff(a)        { return permiso('staff', a) || permiso('competencias', a); }
+    // ELIMINAR competencias/campeonatos: solo con 'competencias' (antes cualquier modulo del grupo,
+    // p. ej. staff.eliminar, podia borrarlas desde la consola). Crear/editar mantienen el grupo.
+    function gCompetencias(a) { return permiso('competencias', a) || (a != 'eliminar' && (permiso('staff', a) || permiso('gastos', a) || permiso('personal-competencia', a))); }
+    function gGastos(a)       { return permiso('gastos', a) || permiso('competencias', a); }
+    function gConceptos(a)    { return permiso('gastos', a) || permiso('carga-detallada', a); }
+    function gRendicion(a)    { return permiso('carga-detallada', a); }
+    function gAdjuntos(a)     { return permiso('carga-detallada', a) || permiso('penalidades', a); }
+    function gInventario(a)   {
+      return permiso('articulos', a) || permiso('movimientos-inventario', a)
+          || permiso('entregas-inventario', a) || permiso('categorias-inventario', a)
+          || permiso('inventario', a);
+    }
+    function gMovimientos(a)  { return permiso('movimientos-inventario', a) || permiso('entregas-inventario', a); }
+    function gEntregas(a)     { return permiso('entregas-inventario', a); }
+    function gTiposMov(a)     { return permiso('movimientos-inventario', a); }
+    // Cascada de borrado: eliminar una competencia limpia su personal y sus designaciones.
+    function gPersonalComp(a) { return permiso('personal-competencia', a) || (a == 'eliminar' && permiso('competencias', 'eliminar')); }
+    // Cascada de borrado: eliminar una competencia o un staff limpia sus designaciones.
+    function gDesignaciones(a){ return permiso('designaciones-personal', a) || (a == 'eliminar' && (permiso('competencias', 'eliminar') || permiso('staff', 'eliminar'))); }
+    function gAlojamientos(a) { return permiso('alojamiento', a); }
+    function gInscripciones(a){ return permiso('inscripciones', a); }
+    function gPenalidades(a)  { return permiso('penalidades', a); }
 
     // Regla anti-autoescalada: un usuario NO puede escribirse a si mismo con
     // permisos distintos a los que ya tiene. Impide que cualquiera se declare
@@ -122,7 +229,11 @@ service cloud.firestore {
       // Listado del directorio: solo admin.
       // Explicito y separado del `get` propio para no abrir de mas.
       allow list: if esAdmin();
-      allow get: if esAdmin() || userId == miId();
+      // Perfil propio: mismo id Y mismo email completo (anti-suplantacion).
+      allow get: if esAdmin()
+                 || (userId == miId()
+                     && resource.data.email is string
+                     && resource.data.email.lower() == miEmail());
 
       // CREAR: cualquier admin legitimo puede crear el perfil de OTRO usuario
       // (alta normal desde Configuracion). Ademas se exige que el documento sea
@@ -152,39 +263,277 @@ service cloud.firestore {
     // Colecciones que el encargo pide endurecer. Se exige `activo == true` y un
     // rol con capacidad operativa, cerrando el hueco por el que un perfil
     // desactivado seguia leyendo/escribiendo con su sesion abierta.
+    //
+    // ESCRITURA POR MODULO (H8): ademas del rol, se exige el permiso del modulo
+    // dueño (o de los modulos que la escriben en flujos cruzados, ver g*()).
+    //   create -> accion 'crear' en el grupo
+    //   update -> cualquiera de crear/editar/eliminar en el grupo (los flujos
+    //             cruzados actualizan documentos de otro modulo: p. ej. eliminar
+    //             una entrega restituye stock en `articulos`)
+    //   delete -> accion 'eliminar' en el grupo
     match /gastos/{docId} {
-      allow read:  if puedeLeerOperativo();
-      allow write: if puedeEscribirOperativo();
+      allow read:   if puedeLeerOperativo();
+      allow create: if puedeEscribirDatos() && gGastos('crear');
+      allow update: if puedeEscribirDatos() && (gGastos('editar') || gGastos('crear') || gGastos('eliminar'));
+      allow delete: if puedeEscribirDatos() && gGastos('eliminar');
     }
 
     match /rendiciones/{docId} {
-      allow read:  if puedeLeerOperativo();
-      allow write: if puedeEscribirOperativo();
+      allow read:   if puedeLeerOperativo();
+      allow create: if puedeEscribirDatos() && gRendicion('crear');
+      allow update: if puedeEscribirDatos() && (gRendicion('editar') || gRendicion('crear') || gRendicion('eliminar'));
+      allow delete: if puedeEscribirDatos() && gRendicion('eliminar');
     }
 
+    // Coleccion heredada (la app actual no la usa): se trata como inventario.
     match /inventario/{docId} {
-      allow read:  if puedeLeerOperativo();
-      allow write: if puedeEscribirOperativo();
+      allow read:   if puedeLeerOperativo();
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
     }
 
-    // ---------- configuracionGlobal (API key de Serper, Google Sheets, etc.) ----------
-    // LECTURA: cualquier usuario autenticado (así la key de Serper se lee desde
-    // cualquier navegador con sesión, no solo del localStorage de un dispositivo).
+    // ---------- resto de colecciones de datos (lectura por comodin, mas abajo) ----------
+    match /categorias/{docId} {
+      allow create: if puedeEscribirDatos() && gCategorias('crear');
+      allow update: if puedeEscribirDatos() && (gCategorias('editar') || gCategorias('crear') || gCategorias('eliminar'));
+      allow delete: if puedeEscribirDatos() && gCategorias('eliminar');
+    }
+    match /circuitos/{docId} {
+      allow create: if puedeEscribirDatos() && gCircuitos('crear');
+      allow update: if puedeEscribirDatos() && (gCircuitos('editar') || gCircuitos('crear') || gCircuitos('eliminar'));
+      allow delete: if puedeEscribirDatos() && gCircuitos('eliminar');
+    }
+    match /staff/{docId} {
+      allow create: if puedeEscribirDatos() && gStaff('crear');
+      allow update: if puedeEscribirDatos() && (gStaff('editar') || gStaff('crear') || gStaff('eliminar'));
+      allow delete: if puedeEscribirDatos() && gStaff('eliminar');
+    }
+    match /competencias/{docId} {
+      allow create: if puedeEscribirDatos() && gCompetencias('crear');
+      allow update: if puedeEscribirDatos() && (gCompetencias('editar') || gCompetencias('crear') || gCompetencias('eliminar'));
+      allow delete: if puedeEscribirDatos() && gCompetencias('eliminar');
+    }
+    match /campeonatos/{docId} {
+      allow create: if puedeEscribirDatos() && gCompetencias('crear');
+      allow update: if puedeEscribirDatos() && (gCompetencias('editar') || gCompetencias('crear') || gCompetencias('eliminar'));
+      allow delete: if puedeEscribirDatos() && gCompetencias('eliminar');
+    }
+    match /conceptos/{docId} {
+      allow create: if puedeEscribirDatos() && gConceptos('crear');
+      allow update: if puedeEscribirDatos() && (gConceptos('editar') || gConceptos('crear') || gConceptos('eliminar'));
+      allow delete: if puedeEscribirDatos() && gConceptos('eliminar');
+    }
+    match /detalleGastos/{docId} {
+      allow create: if puedeEscribirDatos() && gRendicion('crear');
+      allow update: if puedeEscribirDatos() && (gRendicion('editar') || gRendicion('crear') || gRendicion('eliminar'));
+      // Quitar una fila de una rendicion (editar) implica borrar su detalle: alcanza 'editar'.
+      allow delete: if puedeEscribirDatos() && (gRendicion('eliminar') || gRendicion('editar'));
+    }
+    match /proveedores/{docId} {
+      allow create: if puedeEscribirDatos() && gRendicion('crear');
+      allow update: if puedeEscribirDatos() && (gRendicion('editar') || gRendicion('crear') || gRendicion('eliminar'));
+      allow delete: if puedeEscribirDatos() && gRendicion('eliminar');
+    }
+    match /adjuntos/{docId} {
+      allow create: if puedeEscribirDatos() && gAdjuntos('crear');
+      allow update: if puedeEscribirDatos() && (gAdjuntos('editar') || gAdjuntos('crear') || gAdjuntos('eliminar'));
+      // Al quitar una fila de una rendicion tambien se borran sus adjuntos (alcanza 'editar').
+      allow delete: if puedeEscribirDatos() && (gAdjuntos('eliminar') || permiso('carga-detallada', 'editar'));
+    }
+    match /personalCompetencia/{docId} {
+      allow create: if puedeEscribirDatos() && gPersonalComp('crear');
+      allow update: if puedeEscribirDatos() && (gPersonalComp('editar') || gPersonalComp('crear') || gPersonalComp('eliminar'));
+      allow delete: if puedeEscribirDatos() && gPersonalComp('eliminar');
+    }
+    match /designacionesPersonal/{docId} {
+      allow create: if puedeEscribirDatos() && gDesignaciones('crear');
+      allow update: if puedeEscribirDatos() && (gDesignaciones('editar') || gDesignaciones('crear') || gDesignaciones('eliminar'));
+      allow delete: if puedeEscribirDatos() && gDesignaciones('eliminar');
+    }
+    match /listaCorreosDesignaciones/{docId} {
+      allow create: if puedeEscribirDatos() && gDesignaciones('crear');
+      allow update: if puedeEscribirDatos() && (gDesignaciones('editar') || gDesignaciones('crear') || gDesignaciones('eliminar'));
+      allow delete: if puedeEscribirDatos() && gDesignaciones('eliminar');
+    }
+    match /alojamientos/{docId} {
+      allow create: if puedeEscribirDatos() && gAlojamientos('crear');
+      allow update: if puedeEscribirDatos() && (gAlojamientos('editar') || gAlojamientos('crear') || gAlojamientos('eliminar'));
+      allow delete: if puedeEscribirDatos() && gAlojamientos('eliminar');
+    }
+    match /inscripciones/{docId} {
+      allow create: if puedeEscribirDatos() && gInscripciones('crear');
+      allow update: if puedeEscribirDatos() && (gInscripciones('editar') || gInscripciones('crear') || gInscripciones('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInscripciones('eliminar');
+    }
+    match /tiposSancion/{docId} {
+      allow create: if puedeEscribirDatos() && gPenalidades('crear');
+      allow update: if puedeEscribirDatos() && (gPenalidades('editar') || gPenalidades('crear') || gPenalidades('eliminar'));
+      allow delete: if puedeEscribirDatos() && gPenalidades('eliminar');
+    }
+    // Penalidades: ademas del modulo 'penalidades', la auditoria ACTC (modulo
+    // 'pilotos') registra sanciones al confirmarse un positivo; por eso el
+    // alta tambien se acepta con 'ver' en 'pilotos'. No se concede editar ni
+    // eliminar por esa via.
+    match /penalidades/{docId} {
+      allow create: if puedeEscribirDatos() && (gPenalidades('crear') || permiso('pilotos', 'ver'));
+      allow update: if puedeEscribirDatos() && (gPenalidades('editar') || gPenalidades('crear') || gPenalidades('eliminar'));
+      allow delete: if puedeEscribirDatos() && gPenalidades('eliminar');
+    }
+    match /autorizaciones/{docId} {
+      allow create: if puedeEscribirDatos() && permiso('autorizaciones', 'crear');
+      allow update: if puedeEscribirDatos()
+                    && (permiso('autorizaciones', 'editar') || permiso('autorizaciones', 'crear') || permiso('autorizaciones', 'eliminar'));
+      allow delete: if puedeEscribirDatos() && permiso('autorizaciones', 'eliminar');
+    }
+    // Funcion control AAV: una comparativa por documento (formato compacto, sin
+    // archivos crudos). Colección propia: el comodín de escritura es lista cerrada.
+    match /comparativasAav/{docId} {
+      allow create: if puedeEscribirDatos() && permiso('funcion-control-aav', 'crear');
+      allow update: if puedeEscribirDatos()
+                    && (permiso('funcion-control-aav', 'crear') || permiso('funcion-control-aav', 'eliminar'));
+      allow delete: if puedeEscribirDatos() && permiso('funcion-control-aav', 'eliminar');
+    }
+
+    // ---------- inventario (articulos, stock, movimientos, entregas) ----------
+    match /categoriasInventario/{docId} {
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+    }
+    match /subcategoriasInventario/{docId} {
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+    }
+    match /talles/{docId} {
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+    }
+    match /articulos/{docId} {
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+    }
+    match /articuloTalles/{docId} {
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+    }
+    match /imagenesArticulo/{docId} {
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+    }
+    match /ubicacionesInventario/{docId} {
+      allow create: if puedeEscribirDatos() && gInventario('crear');
+      allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
+      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+    }
+    match /movimientosInventario/{docId} {
+      allow create: if puedeEscribirDatos() && gMovimientos('crear');
+      allow update: if puedeEscribirDatos() && (gMovimientos('editar') || gMovimientos('crear') || gMovimientos('eliminar'));
+      allow delete: if puedeEscribirDatos() && gMovimientos('eliminar');
+    }
+    match /tiposMovimiento/{docId} {
+      allow create: if puedeEscribirDatos() && gTiposMov('crear');
+      allow update: if puedeEscribirDatos() && (gTiposMov('editar') || gTiposMov('crear') || gTiposMov('eliminar'));
+      allow delete: if puedeEscribirDatos() && gTiposMov('eliminar');
+    }
+    match /entregasInventario/{docId} {
+      allow create: if puedeEscribirDatos() && gEntregas('crear');
+      allow update: if puedeEscribirDatos() && (gEntregas('editar') || gEntregas('crear') || gEntregas('eliminar'));
+      allow delete: if puedeEscribirDatos() && gEntregas('eliminar');
+    }
+    match /detalleEntregas/{docId} {
+      allow create: if puedeEscribirDatos() && gEntregas('crear');
+      allow update: if puedeEscribirDatos() && (gEntregas('editar') || gEntregas('crear') || gEntregas('eliminar'));
+      allow delete: if puedeEscribirDatos() && gEntregas('eliminar');
+    }
+
+    // ---------- configuracionGlobal (enlace de Google Sheets, ajustes generales) ----------
+    // LECTURA: cualquier usuario con acceso real (perfil activo). El calendario
+    // necesita el enlace de Sheets en todos los roles, incluido 'viewer'.
     // ESCRITURA: solo administradores.
+    // IMPORTANTE: aqui NO debe guardarse la API key de Serper (ver secretosGlobal).
+    // Hasta que el admin vuelva a pulsar "Guardar" en Configuracion, el documento
+    // heredado `configuracionGlobal/1` puede conservar `serperApiKey`.
     match /configuracionGlobal/{docId} {
-      allow read: if signedIn();
+      allow read: if puedeLeerDatos();
       allow write: if esAdmin();
+    }
+
+    // ---------- secretosGlobal (API key de Serper.dev) ----------
+    // LECTURA: solo roles que pueden usar la Auditoria ACTC (admin, editor,
+    // supervisor; activos). 'viewer' NO la necesita y no debe poder leerla.
+    // ESCRITURA: solo administradores.
+    match /secretosGlobal/{docId} {
+      allow read: if esAdminAncla() || puedeEscribirDatos();
+      allow write: if esAdmin();
+    }
+
+    // ---------- borrados (lápidas de sincronización) ----------
+    // Al borrar un registro, el cliente deja una lápida `${store}__${id}` para
+    // que otro equipo que aún conserve el registro NO lo vuelva a subir.
+    // Seguridad: la lápida jamás borra datos existentes en la nube (el cliente
+    // solo la usa para NO re-subir registros que ya no están en la nube), así
+    // que crearla no permite destruir datos. Solo se puede CREAR con la forma
+    // exacta {store, id, ts} (crear o refrescar ts); quitarlas es solo del admin.
+    match /borrados/{docId} {
+      allow read: if puedeLeerDatos();
+      allow create, update: if puedeEscribirDatos()
+                    && request.resource.data.keys().hasOnly(['store', 'id', 'ts'])
+                    && request.resource.data.store is string
+                    && request.resource.data.id is string
+                    && request.resource.data.ts is number
+                    && request.resource.data.ts > 0
+                    // Tope de ts a futuro (10 min por desfase de relojes): un ts muy
+                    // adelantado quedaria siempre sobre el cursor y obligaria a todos
+                    // los equipos a releer esa lapida en cada aviso (cuota).
+                    && request.resource.data.ts <= request.time.toMillis() + 600000
+                    && request.resource.data.id.size() <= 100
+                    && docId == request.resource.data.store + '__' + request.resource.data.id;
+      allow delete: if esAdmin();
+    }
+
+    // ---------- meta/cambios (aviso liviano de cambios entre equipos) ----------
+    // UN solo documento diminuto: cada equipo anota qué colecciones tocó y cuándo.
+    // Los demás equipos lo escuchan (1 lectura por aviso) y bajan solo lo cambiado,
+    // en vez de releer todas las colecciones (cuota gratuita: 50k lecturas/día).
+    // No guarda datos de negocio; solo se admite esa forma exacta.
+    match /meta/{docId} {
+      allow read: if puedeLeerDatos();
+      allow create, update: if docId == 'cambios'
+                            && puedeEscribirDatos()
+                            && request.resource.data.keys().hasOnly(['ts', 'origen', 'stores'])
+                            && request.resource.data.ts is number
+                            && request.resource.data.ts <= request.time.toMillis() + 600000
+                            && request.resource.data.origen is string
+                            && request.resource.data.origen.size() <= 40
+                            && request.resource.data.stores is map
+                            && request.resource.data.stores.size() <= 60;
+      allow delete: if esAdmin();
     }
 
     // ---------- pilotos (padrón empaquetado) ----------
     // IndexedDB conserva un piloto por registro; Firestore usa documentos
     // lote_N con hasta 200 elementos para reducir lecturas y escrituras.
+    // Escritura: modulo 'listado-pilotos'. La importacion del padron (gate
+    // 'crear' en la app) reemplaza la coleccion completa, asi que 'crear' o
+    // 'editar' bastan para alta/modificacion y para el borrado de lotes previo.
     match /pilotos/{docId} {
-      allow read: if signedIn();
-      allow create, update: if puedeEscribirOperativo()
+      allow read: if puedeLeerDatos();
+      // docId acotado a lote_N: sin esto un editor podia crear miles de documentos
+      // y cada sync releeria la coleccion completa (cuota de lecturas de todos).
+      allow create, update: if puedeEscribirDatos()
+                            && docId.matches('lote_[0-9]{1,4}')
+                            && (permiso('listado-pilotos', 'crear') || permiso('listado-pilotos', 'editar'))
                             && request.resource.data.items is list
                             && request.resource.data.items.size() <= 200;
-      allow delete: if puedeEscribirOperativo();
+      allow delete: if puedeEscribirDatos()
+                    && (permiso('listado-pilotos', 'crear') || permiso('listado-pilotos', 'editar')
+                        || permiso('listado-pilotos', 'eliminar'));
     }
 
     // ---------- resto de colecciones ----------
@@ -193,28 +542,37 @@ service cloud.firestore {
     // como este SIEMPRE concede tambien sobre las colecciones nombradas arriba
     // (los comodines tienen la misma prioridad y el acceso se autoriza si
     // CUALQUIER regla coincide). Por eso este comodin NO incluye `usuarios`,
-    // `configuracionGlobal`, `gastos`, `rendiciones`, `inventario` ni `pilotos`:
-    // si los incluyera, dejaria sin efecto las reglas especificas.
+    // `configuracionGlobal`, `secretosGlobal`, `gastos`, `rendiciones`,
+    // `inventario` ni `pilotos`: si los incluyera, dejaria sin efecto las reglas
+    // especificas.
     //
-    // LECTURA: cualquier usuario autenticado.
-    // ESCRITURA: solo roles operativos (admin/editor/supervisor activos).
-    // Antes era un comodin que permitia a CUALQUIER usuario autenticado
-    // (incluidos viewers) escribir en cualquier coleccion.
+    // LECTURA: usuarios con acceso real (perfil activo, o admin ancla).
+    // ESCRITURA: solo `auditoria_cache` (ver abajo); el resto tiene match propio.
+    // Antes la lectura exigia solo `signedIn()`, que cualquier persona con una
+    // cuenta Auth recien creada cumple (ver `puedeLeerDatos`).
     match /{collection}/{docId} {
       allow read: if collection != 'usuarios'
                   && collection != 'configuracionGlobal'
+                  && collection != 'secretosGlobal'
                   && collection != 'gastos'
                   && collection != 'rendiciones'
                   && collection != 'inventario'
                   && collection != 'pilotos'
-                  && signedIn();
-      allow write: if collection != 'usuarios'
-                   && collection != 'configuracionGlobal'
-                   && collection != 'gastos'
-                   && collection != 'rendiciones'
-                   && collection != 'inventario'
-                   && collection != 'pilotos'
-                   && puedeEscribirDatos();
+                  && puedeLeerDatos();
+      // ESCRITURA: LISTA CERRADA. Antes cualquier rol operativo escribia
+      // CUALQUIER coleccion (incluidas las que no existen). Ahora cada coleccion
+      // de datos tiene su `match` con permisos por modulo; aqui solo queda la
+      // cache de la auditoria ACTC, que escriben los roles que pueden auditar.
+      // Una coleccion nueva queda DENEGADA hasta que se declare explicitamente.
+      // auditoria_cache: el doc debe ser de ESE dni, con fecha de auditoria y tamano acotado
+      // (leerAuditoriaCache confia en este contenido durante 7 dias). Borrar: solo admin.
+      allow create, update: if collection == 'auditoria_cache'
+                   && puedeEscribirDatos()
+                   && request.resource.data.dni == docId
+                   && request.resource.data.auditadoEn is string
+                   && request.resource.data.auditadoEn.size() <= 40
+                   && request.resource.data.keys().size() <= 20;
+      allow delete: if collection == 'auditoria_cache' && esAdmin();
     }
   }
 }

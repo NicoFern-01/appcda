@@ -7,8 +7,8 @@
 // Esta es la fuente limpia y reutilizable (testeable) para los futuros
 // módulos de /src; main.js la expone como window.__CDA_SCHEMA_VALIDATOR__.
 //
-// Garantiza que ningún objeto corrupto (no-objeto, sin clave primaria, con
-// funciones, NaN o referencias circulares) llegue a persistirse y rompa el
+// Garantiza que ningún objeto corrupto (no-objeto, sin clave primaria salvo
+// en altas auto-generadas, con funciones, NaN o referencias circulares) llegue a persistirse y rompa el
 // esquema. 'pilotos' usa 'dni' (string) como clave; el resto usa 'id' numérico.
 // ============================================================
 
@@ -30,9 +30,10 @@ const camposOpcionalesStrings = {
  * Valida un registro antes de escribirlo.
  * @param {string} storeName Nombre de la colección/object store.
  * @param {*} item Objeto a validar.
+ * @param {{ idAutogenerado?: boolean }} [opciones] Permite omitir el ID en altas con autoIncrement.
  * @returns {{ ok: boolean, motivo: string }}
  */
-export function validarRegistro(storeName, item) {
+export function validarRegistro(storeName, item, opciones = {}) {
   const resultado = { ok: true, motivo: '' };
 
   if (item === null || typeof item !== 'object' || Array.isArray(item)) {
@@ -40,7 +41,7 @@ export function validarRegistro(storeName, item) {
   }
 
   const clave = clavePrimariaStore(storeName);
-  if (typeof item[clave] === 'undefined') {
+  if (typeof item[clave] === 'undefined' && opciones.idAutogenerado !== true) {
     return fail(resultado, storeName, `falta el campo '${clave}'`);
   }
 
@@ -63,6 +64,21 @@ export function validarRegistro(storeName, item) {
     }
     if (item.etiqueta !== undefined && (typeof item.etiqueta !== 'string' || item.etiqueta.length > 80)) {
       return fail(resultado, storeName, "el campo 'etiqueta' debe ser texto de hasta 80 caracteres");
+    }
+  }
+
+  if (storeName === 'comparativasAav') {
+    if (typeof item.id !== 'string' || item.id.trim() === '' || item.id.length > 80) {
+      return fail(resultado, storeName, "el campo 'id' debe ser texto no vacío de hasta 80 caracteres");
+    }
+    if (typeof item.fechaEjecucion !== 'string' || item.fechaEjecucion.trim() === '') {
+      return fail(resultado, storeName, "falta el campo 'fechaEjecucion' (texto)");
+    }
+    if (!Array.isArray(item.filas) || !Array.isArray(item.cabecera)) {
+      return fail(resultado, storeName, "los campos 'cabecera' y 'filas' deben ser listas");
+    }
+    if (!item.kpis || typeof item.kpis !== 'object' || Array.isArray(item.kpis)) {
+      return fail(resultado, storeName, "el campo 'kpis' debe ser un objeto");
     }
   }
 

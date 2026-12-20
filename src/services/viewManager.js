@@ -11,7 +11,7 @@ export const GRUPOS_MENU = [
     { padreId: 'menu-calendario', submenuId: 'submenu-calendario', padre: 'calendario', hijos: ['designaciones-personal'] },
     { padreId: 'menu-gastos',     submenuId: 'submenu-gastos',     padre: 'gastos',     hijos: ['carga-detallada', 'personal-competencia'] },
     { padreId: 'menu-personal',   submenuId: 'submenu-personal',   padre: 'staff',      hijos: ['estadisticas-personal'] },
-    { padreId: 'menu-pilotos',    submenuId: 'submenu-pilotos',    padre: 'pilotos',    hijos: ['listado-pilotos', 'penalidades', 'autorizaciones', 'inscripciones'] },
+    { padreId: 'menu-pilotos',    submenuId: 'submenu-pilotos',    padre: 'pilotos',    hijos: ['listado-pilotos', 'penalidades', 'autorizaciones', 'inscripciones', 'funcion-control-aav'] },
     { padreId: 'menu-inventario', submenuId: 'submenu-inventario', padre: 'inventario', hijos: ['articulos', 'movimientos-inventario', 'categorias-inventario', 'entregas-inventario'] }
 ];
 
@@ -19,7 +19,7 @@ export const VIEWS = [
     'dashboard', 'calendario', 'designaciones-personal', 'competencias', 'gastos', 'carga-detallada',
     'personal-competencia', 'inventario', 'articulos', 'movimientos-inventario',
     'categorias-inventario', 'entregas-inventario', 'staff', 'estadisticas-personal',
-    'pilotos', 'listado-pilotos', 'penalidades', 'autorizaciones', 'inscripciones', 'alojamiento', 'categorias-circuitos', 'configuracion'
+    'pilotos', 'listado-pilotos', 'penalidades', 'autorizaciones', 'inscripciones', 'funcion-control-aav', 'alojamiento', 'categorias-circuitos', 'configuracion'
 ];
 
 function getCurrentUser() {
@@ -131,7 +131,21 @@ export function aplicarControlDeAcceso(rol) {
     const user = getCurrentUser();
 
     document.querySelectorAll('.editor-only').forEach(el => {
-        el.style.display = (esViewer || esSupervisorRol) ? 'none' : '';
+        const view = el.closest('[id^="view-"]');
+        const viewId = view ? view.id.slice('view-'.length) : null;
+        const accionesRequeridas = (el.dataset.permissionActions || 'crear,editar,eliminar')
+            .split(',')
+            .map(accion => accion.trim())
+            .filter(Boolean);
+        const puedeModificar = viewId
+            ? accionesRequeridas.some(accion => chequearPermiso(user, viewId, accion))
+            : rol === 'admin' || rol === 'editor';
+        if (!Object.prototype.hasOwnProperty.call(el.dataset, 'displayPermisoOriginal')) {
+            el.dataset.displayPermisoOriginal = el.style.display;
+        }
+        el.style.display = puedeModificar
+            ? el.dataset.displayPermisoOriginal
+            : 'none';
     });
 
     document.querySelectorAll('.admin-only').forEach(el => {
@@ -147,16 +161,27 @@ export function aplicarControlDeAcceso(rol) {
     document.body.classList.toggle('admin-mode', esAdminRol);
     document.body.classList.toggle('supervisor-mode', esSupervisorRol);
 
-    document.querySelectorAll('.dashboard-link-card').forEach(card => {
-        card.classList.toggle('dashboard-link-disabled', esSupervisorRol);
-        card.setAttribute('aria-disabled', String(esSupervisorRol));
-        card.tabIndex = esSupervisorRol ? -1 : 0;
+    document.querySelectorAll('.dashboard-link-card[data-target-view]').forEach(card => {
+        const permitido = chequearPermiso(user, card.dataset.targetView, 'ver');
+        if (!Object.prototype.hasOwnProperty.call(card.dataset, 'displayPermisoOriginal')) {
+            card.dataset.displayPermisoOriginal = card.style.display;
+        }
+        card.hidden = !permitido;
+        card.style.display = permitido ? card.dataset.displayPermisoOriginal : 'none';
+        card.setAttribute('aria-hidden', String(!permitido));
+        card.tabIndex = permitido ? 0 : -1;
     });
 }
 
-export function puedeEditar() {
+function vistaActiva() {
+    if (typeof document === 'undefined') return null;
+    const activa = document.querySelector('.view.active[id^="view-"]');
+    return activa ? activa.id.slice('view-'.length) : null;
+}
+
+export function puedeEditar(accion = 'editar', viewId = vistaActiva()) {
     const user = getCurrentUser();
-    return user && (user.rol === 'admin' || user.rol === 'editor');
+    return Boolean(user && viewId && chequearPermiso(user, viewId, accion));
 }
 
 export function esAdmin() {
@@ -171,7 +196,7 @@ export function esSupervisor() {
 
 export function navegarDesdeDashboard(viewId) {
     const user = getCurrentUser();
-    if (!user || esSupervisor()) return;
+    if (!user) return;
     switchView(viewId);
 }
 
@@ -205,6 +230,7 @@ export function abrirSubmenuDeVista(viewId) {
         'penalidades': ['submenu-pilotos', 'menu-pilotos'],
         'autorizaciones': ['submenu-pilotos', 'menu-pilotos'],
         'inscripciones': ['submenu-pilotos', 'menu-pilotos'],
+        'funcion-control-aav': ['submenu-pilotos', 'menu-pilotos'],
         'articulos': ['submenu-inventario', 'menu-inventario'],
         'movimientos-inventario': ['submenu-inventario', 'menu-inventario'],
         'categorias-inventario': ['submenu-inventario', 'menu-inventario'],
@@ -378,6 +404,9 @@ export async function cargarDatosVista(viewId) {
             break;
         case 'inscripciones':
             await invocarGlobal('listarInscripciones');
+            break;
+        case 'funcion-control-aav':
+            await invocarGlobal('inicializarControlAav');
             break;
         case 'alojamiento':
             await invocarGlobal('listarAlojamientos');

@@ -33,7 +33,9 @@ const DB_NAME = 'ControlAutomovilismoDB';
 // actualización (oldVersion 17 < 18) y el guard con .contains() garantiza la
 // creación física del store /autorizaciones/{id}.
 // V21: stores separados para designaciones de staff y destinatarios de correo.
-const DB_VERSION = 21;
+// V22: store 'comparativasAav' (submódulo "Funcion control AAV"): historial de comparativas
+// en formato compacto (keyPath 'id' string, SIN autoIncrement).
+const DB_VERSION = 22;
 
 let dbInstance = null;
 
@@ -95,6 +97,16 @@ function sanearConfigFirebaseLocal() {
 
         if (!config || typeof config !== 'object' || !config.apiKey || !config.projectId) {
             console.warn('[firebase] Config cacheada incompleta; se descarta.');
+            localStorage.removeItem(CLAVE);
+            return;
+        }
+
+        // Seguridad: una config cacheada nunca puede apuntar a OTRO proyecto de
+        // Firebase que el de la app (redirigiría auth y datos a un backend ajeno).
+        const base = (typeof window !== 'undefined' && window.__CDA_FIREBASE_CONFIG__) || null;
+        if (base && base.projectId && config.projectId !== base.projectId) {
+            console.warn('[firebase] Config cacheada de otro proyecto ("' + String(config.projectId).slice(0, 40) +
+                '"); se descarta.');
             localStorage.removeItem(CLAVE);
             return;
         }
@@ -161,6 +173,7 @@ let persistentLocalCache, persistentMultipleTabManager;
 
 // Variables de módulo de Firebase Auth
 let getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, createUserWithEmailAndPassword;
+let updatePasswordAuth, reauthenticateWithCredentialAuth, EmailAuthProviderAuth;
 let getDocsFromServer = null;
 let deleteApp = null;
 let authFirebase = null;
@@ -337,6 +350,9 @@ async function inicializarFirebase() {
         onAuthStateChanged = authMod.onAuthStateChanged;
         signOut = authMod.signOut;
         createUserWithEmailAndPassword = authMod.createUserWithEmailAndPassword;
+        updatePasswordAuth = authMod.updatePassword;
+        reauthenticateWithCredentialAuth = authMod.reauthenticateWithCredential;
+        EmailAuthProviderAuth = authMod.EmailAuthProvider;
 
         const app = initializeApp(config);
         firebaseConfigActiva = config;
@@ -401,12 +417,18 @@ async function inicializarFirebase() {
                 onAuthStateChanged,
                 signOut,
                 createUserWithEmailAndPassword,
+                // Cambio de la PROPIA contraseña (requiere re-autenticación).
+                updatePassword: updatePasswordAuth,
+                reauthenticateWithCredential: reauthenticateWithCredentialAuth,
+                EmailAuthProvider: EmailAuthProviderAuth,
                 // Alta de cuentas en una app secundaria: NO cierra la sesion del
                 // administrador que esta creando al usuario.
                 crearUsuarioEnAppSecundaria,
                 // Disparar la sincronizacion manualmente (tras un login exitoso,
                 // cuando en el arranque no habia sesion y se omitio).
-                sincronizarAhora: _dispararSincronizacion,
+                // Quien la invoca (login explícito) fuerza la sync: ignora el throttle.
+                sincronizarAhora: (opciones) => _dispararSincronizacion({ ...(opciones || {}), forzar: true })
+                    .finally(() => _iniciarEscuchaCambios()), // S5C: idempotente
                 get useFirebase() { return useFirebase; }
             };
         }
@@ -422,7 +444,12 @@ async function inicializarFirebase() {
         // sincroniza; si no, NO se intenta leer nada (el login de la app se
         // ocupa de dispararla después). Así el arranque queda limpio y la nube
         // sigue cerrada para visitantes sin sesión.
-        await _sincronizarCuandoHaySesion(authFirebase, onAuthStateChanged);
+        // ARRANQUE NO BLOQUEANTE: la sync corre en segundo plano. app.js espera
+        // esta promesa (window.__CDA_SYNC_INICIAL__) solo para encadenar los
+        // datos por defecto y las migraciones DESPUÉS de la bajada inicial.
+        _promesaSyncInicial = _sincronizarCuandoHaySesion(authFirebase, onAuthStateChanged)
+            .catch((e) => console.warn('[db] Sync inicial en segundo plano con error:', e));
+        if (typeof window !== 'undefined') window.__CDA_SYNC_INICIAL__ = _promesaSyncInicial;
 
         return true;
     } catch (e) {
@@ -438,8 +465,79 @@ async function inicializarFirebase() {
 // que Auth resuelva el estado de la sesión y SOLO entonces sincroniza. Sin ella,
 // el arranque intentaba leer sin sesión y llenaba la consola de
 // "Missing or insufficient permissions".
-let _syncIniciada = false;
-let _syncPendiente = false;
+let _promesaSyncInicial = null;
+let _syncEnCurso = null;
+
+// Throttle y lease entre pestañas (cuota gratuita de Firestore: 50k lecturas/día).
+const SYNC_THROTTLE_MS = 20 * 60 * 1000; // sin sync automática si la última OK fue hace < 20 min
+const SYNC_LEASE_MS = 90 * 1000;         // otra pestaña sincronizando hace < 90 s => no sincronizar
+const CLAVE_ULTIMA_SYNC_OK = 'cda_ultima_sync_ok';
+const CLAVE_SYNC_PENDIENTE = 'cda_sync_pendiente';
+const CLAVE_SYNC_LEASE = 'cda_sync_lease';
+
+// true si hay algún dato en IndexedDB. Ante error devuelve false (no se throttlea).
+async function _hayDatosLocales() {
+    try {
+        const db = await openDB();
+        for (const nombre of Array.from(db.objectStoreNames)) {
+            const cantidad = await new Promise((resolve, reject) => {
+                const req = db.transaction(nombre, 'readonly').objectStore(nombre).count();
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            if (cantidad > 0) return true;
+        }
+        return false;
+    } catch (e) {
+        return false;
+    }
+}
+
+// Decide si la sync automática se saltea por throttle. Un equipo nuevo (sin
+// marca de última sync OK), una marca de pendiente o un IndexedDB vacío SIEMPRE sincronizan.
+async function _debeSaltearPorThrottle() {
+    try {
+        if (localStorage.getItem(CLAVE_SYNC_PENDIENTE)) return false;
+        const ultima = Number(localStorage.getItem(CLAVE_ULTIMA_SYNC_OK));
+        if (!ultima) return false;
+        const edad = Date.now() - ultima;
+        if (!(edad >= 0 && edad < SYNC_THROTTLE_MS)) return false;
+    } catch (e) {
+        return false; // sin localStorage no hay forma de throttlear
+    }
+    return await _hayDatosLocales();
+}
+
+// Toma el lease entre pestañas. Devuelve false si otra pestaña lo tomó hace < 90 s.
+function _tomarLeaseSync() {
+    try {
+        const previo = Number(localStorage.getItem(CLAVE_SYNC_LEASE));
+        if (previo && Date.now() - previo >= 0 && Date.now() - previo < SYNC_LEASE_MS) return false;
+        localStorage.setItem(CLAVE_SYNC_LEASE, String(Date.now()));
+    } catch (e) { /* localStorage no disponible: se sincroniza sin lease */ }
+    return true;
+}
+
+function _soltarLeaseSync() {
+    try { localStorage.removeItem(CLAVE_SYNC_LEASE); } catch (e) { /* noop */ }
+}
+
+// Espera la sync inicial en segundo plano (nunca rechaza). Úsese solo para
+// encadenar tareas que NO deben correr sobre datos locales a medio bajar.
+// S5C: arranca la escucha de meta/cambios (idempotente, nunca lanza). Requiere
+// sesión: sin ella el servicio la ignora.
+function _iniciarEscuchaCambios() {
+    try {
+        const p = typeof window !== 'undefined' ? window.__CDA_MODULES__?.persistencia : null;
+        if (p && typeof p.iniciarEscuchaCambios === 'function') p.iniciarEscuchaCambios();
+    } catch (e) {
+        console.warn('[db] No se pudo iniciar la escucha de cambios:', e);
+    }
+}
+
+function esperarSyncInicial() {
+    return Promise.resolve(_promesaSyncInicial).catch(() => {});
+}
 
 function _sincronizarCuandoHaySesion(auth, onAuthStateChanged) {
     return new Promise((resolve) => {
@@ -453,6 +551,7 @@ function _sincronizarCuandoHaySesion(auth, onAuthStateChanged) {
             // Primera resolución: define si arranca la sincronización.
             if (user) {
                 _dispararSincronizacion().finally(() => {
+                    _iniciarEscuchaCambios(); // S5C: aviso de cambios entre equipos
                     unsubscribe();
                     resolve();
                 });
@@ -466,17 +565,50 @@ function _sincronizarCuandoHaySesion(auth, onAuthStateChanged) {
 }
 
 /**
- * Lanza la sincronización local -> Firestore. Es idempotente por diseño:
- * solo corre la primera vez que hay sesión.
+ * Lanza la sincronización local <-> Firestore.
+ *  - Una sola a la vez (si ya hay una en curso se devuelve esa misma promesa).
+ *  - Sync automática: se saltea si la última OK fue hace < 20 min y no hay marca
+ *    'cda_sync_pendiente'. Con { forzar: true } ignora el throttle.
+ *  - Lease entre pestañas: si otra pestaña sincroniza hace < 90 s, no corre.
+ * Devuelve una promesa que nunca rechaza.
  */
-async function _dispararSincronizacion() {
-    if (_syncIniciada) return;
-    _syncIniciada = true;
-    try {
-        await sincronizarLocalAFirebase();
-    } catch (syncErr) {
-        console.warn('[db] Sincronización inicial con Firebase no completada:', syncErr);
-    }
+function _dispararSincronizacion(opciones) {
+    const forzar = !!(opciones && opciones.forzar);
+    if (_syncEnCurso) return _syncEnCurso;
+    const promesaSync = (async () => {
+        let renovador = null;
+        let leaseTomado = false;
+        try {
+            if (!forzar && await _debeSaltearPorThrottle()) {
+                console.info('[db] Sync automática omitida: la última sincronización OK fue hace menos de 20 min.');
+                return;
+            }
+            if (!_tomarLeaseSync()) {
+                console.info('[db] Sync omitida: otra pestaña la está ejecutando (lease vigente).');
+                return;
+            }
+            leaseTomado = true;
+            // El renovador tiene tope de vida (10 min): si la sync quedara colgada (p. ej. sin red),
+            // el lease vence solo (90 s) y otra pestaña puede reintentar en vez de bloquearse para siempre.
+            const inicioLease = Date.now();
+            renovador = setInterval(() => {
+                if (Date.now() - inicioLease > 10 * 60 * 1000) { clearInterval(renovador); return; }
+                try { localStorage.setItem(CLAVE_SYNC_LEASE, String(Date.now())); } catch (e) { /* noop */ }
+            }, 30 * 1000);
+            await sincronizarLocalAFirebase();
+        } catch (syncErr) {
+            console.warn('[db] Sincronización con Firebase no completada:', syncErr);
+        } finally {
+            if (renovador) clearInterval(renovador);
+            if (leaseTomado) _soltarLeaseSync();
+        }
+    })();
+    // La marca "en curso" se limpia FUERA de la IIFE: si la sync retorna antes del
+    // primer await (p. ej. lease tomado por otra pestaña), limpiarla adentro corría
+    // antes de la asignación y dejaba la promesa vieja pegada para siempre.
+    _syncEnCurso = promesaSync;
+    promesaSync.finally(() => { if (_syncEnCurso === promesaSync) _syncEnCurso = null; });
+    return promesaSync;
 }
 
 // ==================== SANEO DE CONFIGURACIÓN FIREBASE ====================
@@ -789,6 +921,23 @@ function openDB() {
             // desde el padrón XLS) y se recrea con el nuevo esquema.
             if (event.oldVersion < 20) {
                 if (db.objectStoreNames.contains('pilotos')) {
+                    // Respaldo sincrónico best-effort: onupgradeneeded no admite await.
+                    try {
+                        const tx = event.target.transaction;
+                        const reqResp = tx.objectStore('pilotos').getAll();
+                        reqResp.onsuccess = () => {
+                            try {
+                                if (reqResp.result && reqResp.result.length) {
+                                    guardarRespaldoMigracionLS('V20_pilotos', { pilotos: reqResp.result });
+                                    console.warn('[db] V20: respaldo de pilotos guardado en localStorage antes de recrear el store.');
+                                }
+                            } catch (respErr) {
+                                console.warn('[db] V20: no se pudo guardar el respaldo de pilotos:', respErr?.message || respErr);
+                            }
+                        };
+                    } catch (respErrV20) {
+                        console.warn('[db] V20: no se pudo leer pilotos para respaldar:', respErrV20?.message || respErrV20);
+                    }
                     try {
                         db.deleteObjectStore('pilotos');
                     } catch (delErrV20) {
@@ -803,10 +952,29 @@ function openDB() {
                     }
                 }
             }
+
+            // ============ DB_VERSION 22: COMPARATIVAS AAV ============
+            if (!db.objectStoreNames.contains('comparativasAav')) {
+                db.createObjectStore('comparativasAav', { keyPath: 'id' });
+            }
+        };
+
+        // Otra pestaña abierta con una versión vieja bloquea la actualización del esquema:
+        // sin este aviso el open() quedaba colgado sin resolver ni rechazar.
+        request.onblocked = () => {
+            console.warn('[db] Actualización de la base bloqueada por otra pestaña abierta de la app. Cerrá las demás pestañas y recargá.');
+            if (typeof window !== 'undefined' && typeof window.mostrarToast === 'function') {
+                try { window.mostrarToast('Hay otra pestaña de la app abierta con una versión anterior. Cerrala para terminar de actualizar.', 'warning'); } catch (e) { /* noop */ }
+            }
         };
 
         request.onsuccess = (event) => {
             dbInstance = event.target.result;
+            // Si otra pestaña pide subir la versión, cerrar esta conexión para no bloquearla.
+            dbInstance.onversionchange = () => {
+                try { dbInstance.close(); } catch (e) { /* noop */ }
+                dbInstance = null;
+            };
             resolve(dbInstance);
         };
 
@@ -1115,6 +1283,62 @@ async function migrarTiposSancionV14() {
     }
 }
 
+// ==================== RESPALDO ANTES DE MIGRACIONES DESTRUCTIVAS ====================
+const PREFIJO_RESPALDO_MIGRACION = 'cda_backup_migracion_';
+const MAX_RESPALDOS_MIGRACION = 3;
+const MAX_BYTES_RESPALDO_MIGRACION = 3 * 1024 * 1024;
+
+// Guarda un respaldo en localStorage y conserva solo los más recientes.
+// Nunca lanza: un fallo de respaldo (cuota, localStorage ausente) no debe
+// abortar la migración.
+function guardarRespaldoMigracionLS(etiqueta, datos) {
+    try {
+        const json = JSON.stringify(datos);
+        if (json.length > MAX_BYTES_RESPALDO_MIGRACION) {
+            console.warn(`[db] Respaldo '${etiqueta}' omitido: supera el tamaño máximo (${json.length} caracteres).`);
+            return false;
+        }
+        const clave = `${PREFIJO_RESPALDO_MIGRACION}${etiqueta}_${Date.now()}`;
+        // Se recortan los viejos ANTES de escribir para liberar cuota.
+        podarRespaldosMigracion(MAX_RESPALDOS_MIGRACION - 1, etiqueta);
+        localStorage.setItem(clave, json);
+        return true;
+    } catch (e) {
+        console.warn(`[db] No se pudo guardar el respaldo '${etiqueta}' en localStorage (cuota u otro error). La migración continúa sin respaldo:`, e?.message || e);
+        return false;
+    }
+}
+
+// Deja como máximo `maximo` respaldos (los más recientes por timestamp de la clave).
+// La poda es POR ETIQUETA: el respaldo de una migración no debe borrar el de otra.
+function podarRespaldosMigracion(maximo, etiqueta) {
+    try {
+        const prefijo = etiqueta ? `${PREFIJO_RESPALDO_MIGRACION}${etiqueta}_` : PREFIJO_RESPALDO_MIGRACION;
+        const claves = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith(prefijo)) claves.push(k);
+        }
+        const ts = (k) => Number(k.slice(k.lastIndexOf('_') + 1)) || 0;
+        claves.sort((a, b) => ts(b) - ts(a));
+        claves.slice(Math.max(0, maximo)).forEach(k => localStorage.removeItem(k));
+    } catch (e) {
+        console.warn('[db] No se pudieron podar los respaldos de migración:', e?.message || e);
+    }
+}
+
+async function respaldarStoresAntesDeMigrar(etiqueta, stores) {
+    try {
+        const respaldo = {};
+        for (const nombre of stores) {
+            respaldo[nombre] = await getTodos(nombre, { soloLocal: true });
+        }
+        guardarRespaldoMigracionLS(etiqueta, respaldo);
+    } catch (e) {
+        console.warn(`[db] No se pudo generar el respaldo previo a la migración '${etiqueta}'. La migración continúa:`, e?.message || e);
+    }
+}
+
 // Migración idempotente: se ejecuta una sola vez tras abrir la base de datos.
 async function migrarInventarioV9() {
     try {
@@ -1124,6 +1348,9 @@ async function migrarInventarioV9() {
     console.group('Migración V9 (inventario por ubicación)');
     try {
         await openDB();
+
+        // 0) Respaldo previo (best-effort) de los stores que la migración modifica.
+        await respaldarStoresAntesDeMigrar('V9', ['movimientosInventario', 'articulos', 'articuloTalles', 'ubicacionesInventario']);
 
         // 1) Reunir todos los nombres de ubicación existentes para sembrar el catálogo.
         const [articulos, articuloTalles, movimientos] = await Promise.all([
@@ -1326,9 +1553,12 @@ async function resolverUbicacionV9(nombreOId) {
     const existente = catalogo.find(u => String(u.nombre).toLowerCase() === nombre.toLowerCase());
     if (existente) return Number(existente.id);
     const nueva = { nombre, tipo: inferirTipoUbicacionV9(nombre), activo: true };
-    await guardar('ubicacionesInventario', nueva);
+    const idNuevaUbicacion = await guardar('ubicacionesInventario', nueva);
+    if (idNuevaUbicacion === null || idNuevaUbicacion === undefined || !Number.isFinite(Number(idNuevaUbicacion))) {
+        throw new Error('No se pudo crear la ubicación requerida.');
+    }
     invalidarCache('ubicacionesInventario');
-    return Number(nueva.id);
+    return Number(idNuevaUbicacion);
 }
 // FASE 2: AJUSTE ATÓMICO DE STOCK. Firma: ajustarStockV9(articuloId, talleId, opciones).
 // ingreso/devolucion: +cant en destino | consumo/baja: -cant en origen | transferencia: -origen +destino | ajuste: signo.
@@ -1342,8 +1572,14 @@ async function ajustarStockV9(articuloId, talleId, opciones) {
     if (!Number.isFinite(cant) || cant === 0) throw new Error('Cantidad inválida para el ajuste de stock.');
     const idArt = Number(articuloId);
     if (!Number.isFinite(idArt)) throw new Error('Artículo inválido.');
-    const art = await obtenerPorId('articulos', idArt);
-    if (!art) throw new Error(`Artículo ${idArt} no encontrado.`);
+    const artExistente = await obtenerPorId('articulos', idArt);
+    if (!artExistente) throw new Error(`Artículo ${idArt} no encontrado.`);
+    const art = {
+        ...artExistente,
+        ubicaciones: Array.isArray(artExistente.ubicaciones)
+            ? artExistente.ubicaciones.map(fila => ({ ...fila }))
+            : artExistente.ubicaciones
+    };
     const talle = talleId ? Number(talleId) : null;
     if (art.controlaTalles && !talle) throw new Error('Para artículos que controlan talles debe indicarse el talle.');
     const esIngreso = tipo === 'ingreso' || tipo === 'devolucion';
@@ -1409,18 +1645,54 @@ async function ajustarStockV9(articuloId, talleId, opciones) {
         fila.cantidad = Number(fila.cantidad || 0) + deltas[k];
     }
     // Recalculos derivados (regla de oro) y persistencia
+    let talleArtOriginal = null;
+    let talleArtNuevoId = null;
+    let talleArtActualizado = false;
     if (art.controlaTalles) {
         const stockTalle = art.ubicaciones.filter(f => Number(f.talleId) === talle).reduce((s, f) => s + Number(f.cantidad || 0), 0);
         const tallesArt = await getTodos('articuloTalles');
-        const talleArt = tallesArt.find(t => Number(t.articuloId) === idArt && Number(t.talleId) === talle);
-        if (talleArt) { talleArt.stock = stockTalle; await guardar('articuloTalles', talleArt); }
-        else await guardar('articuloTalles', { articuloId: idArt, talleId: talle, stock: stockTalle });
+        const talleExistente = tallesArt.find(t => Number(t.articuloId) === idArt && Number(t.talleId) === talle);
+        talleArtOriginal = talleExistente ? { ...talleExistente } : null;
+        const talleArt = talleExistente
+            ? { ...talleExistente, stock: stockTalle }
+            : { articuloId: idArt, talleId: talle, stock: stockTalle };
+        talleArtNuevoId = await guardar('articuloTalles', talleArt);
+        if (talleArtNuevoId === null || talleArtNuevoId === undefined || !Number.isFinite(Number(talleArtNuevoId))) {
+            throw new Error('No se pudo guardar el stock por talle.');
+        }
+        talleArtActualizado = true;
     }
     // Invariante: stockUnico = SUMA DE TODAS las ubicaciones, incluidos los Bienes de Uso
     // asignados a Camión/Carrera/etc. Una 'transferencia_interna' NO debe reducirlo: solo
     // mueve unidades (resta en origen y suma en destino, neto cero sobre el total).
     art.stockUnico = art.ubicaciones.reduce((s, f) => s + Number(f.cantidad || 0), 0);
-    await guardar('articulos', art);
+    try {
+        const articuloGuardadoId = await guardar('articulos', art);
+        if (articuloGuardadoId === null || articuloGuardadoId === undefined || !Number.isFinite(Number(articuloGuardadoId))) {
+            throw new Error('No se pudo guardar el artículo actualizado.');
+        }
+    } catch (error) {
+        if (talleArtActualizado) {
+            try {
+                if (talleArtOriginal) {
+                    const talleRestauradoId = await guardar('articuloTalles', talleArtOriginal);
+                    if (talleRestauradoId === null || talleRestauradoId === undefined) {
+                        throw new Error('No se pudo restaurar el stock anterior por talle.');
+                    }
+                } else {
+                    await eliminar('articuloTalles', Number(talleArtNuevoId));
+                }
+            } catch (errorRestauracion) {
+                invalidarCache('articulos');
+                invalidarCache('articuloTalles');
+                console.error('Falló la compensación del stock por talle:', errorRestauracion);
+                throw new Error(`${error.message} Además, no se pudo restaurar el stock anterior por talle: ${errorRestauracion.message}`);
+            }
+        }
+        invalidarCache('articulos');
+        invalidarCache('articuloTalles');
+        throw error;
+    }
     invalidarCache('articulos');
     invalidarCache('articuloTalles');
     return { ok: true, tipoAplicado: tipo, cantidad: Math.abs(cant), stockNuevo: art.stockUnico };
@@ -1591,32 +1863,99 @@ async function sincronizarLocalAFirebase() {
 }
 
 // Función para importar datos desde backup
-async function importarTodo(datos) {
-    limpiarCacheCompleto(); // limpiar todo el caché antes de importar
-    const db = await openDB();
-    const stores = ['categorias', 'circuitos', 'staff', 'competencias', 'gastos', 'rendiciones', 'detalleGastos', 'adjuntos', 'proveedores', 'campeonatos', 'categoriasInventario', 'subcategoriasInventario', 'talles', 'articulos', 'articuloTalles', 'movimientosInventario', 'entregasInventario', 'detalleEntregas', 'imagenesArticulo', 'personalCompetencia', 'designacionesPersonal', 'listaCorreosDesignaciones', 'alojamientos', 'ubicacionesInventario', 'tiposMovimiento', 'penalidades', 'tiposSancion', 'pilotos', 'autorizaciones'];
-    
-    for (const storeName of stores) {
-        if (datos[storeName]) {
-            const transaction = abrirTransaccionDefensiva(db, storeName, 'readwrite');
-            if (!transaction) { continue; } // store faltante: se omite con un log limpio ya emitido
-            const store = transaction.objectStore(storeName);
-            
-            await new Promise((res, rej) => {
-                const reqClear = store.clear();
-                reqClear.onsuccess = () => res();
-                reqClear.onerror = () => rej(reqClear.error);
-            });
+// Stores que NUNCA se exportan ni se restauran: 'usuarios' (contiene passwordHash) y
+// cachés derivadas que se reconstruyen solas.
+const STORES_EXCLUIDOS_BACKUP = ['usuarios', 'auditoria_cache'];
 
-            for (const item of datos[storeName]) {
-                await new Promise((res, rej) => {
-                    const reqPut = store.put(item);
-                    reqPut.onsuccess = () => res();
-                    reqPut.onerror = () => rej(reqPut.error);
-                });
-            }
-            // After importing this store, update cache so reads are immediate
-            _cache[storeName] = Array.isArray(datos[storeName]) ? datos[storeName].map(x => Object.assign({}, x)) : [];
+// Lee TODOS los object stores exportables SOLO desde IndexedDB local y de forma estricta:
+// si algún store no existe o su lectura falla, lanza un Error que nombra el store
+// (nunca devuelve un backup parcial).
+async function leerStoresParaBackup() {
+    const db = await openDB();
+    const nombres = Array.from(db.objectStoreNames)
+        .filter((n) => !STORES_EXCLUIDOS_BACKUP.includes(n))
+        .sort();
+    const datos = {};
+    const conteos = {};
+    for (const nombre of nombres) {
+        let lista;
+        try {
+            if (!db.objectStoreNames.contains(nombre)) throw new Error('el store no existe');
+            lista = await new Promise((resolve, reject) => {
+                const tx = db.transaction([nombre], 'readonly');
+                const req = tx.objectStore(nombre).getAll();
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error || new Error('error de lectura'));
+                tx.onabort = () => reject(tx.error || new Error('lectura cancelada'));
+            });
+        } catch (err) {
+            throw new Error(`No se pudo leer el store "${nombre}": ${err && err.message ? err.message : err}`);
         }
+        datos[nombre] = lista;
+        conteos[nombre] = lista.length;
     }
+    return { datos, stores: nombres, conteos };
+}
+
+// Función para importar datos desde backup (restauración ATÓMICA: todo o nada)
+async function importarTodo(datos) {
+    // FASE DE VALIDACIÓN: ocurre ANTES de tocar caché o datos (clear/put).
+    // Solo se exige que cada item sea un objeto plano (la clave primaria la valida IndexedDB al put;
+    // si falla, la transacción única se aborta y no se modifica nada).
+    const esObjetoPlano = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!esObjetoPlano(datos)) {
+        throw new Error('Backup inválido: el contenido debe ser un objeto.');
+    }
+    const db = await openDB();
+    const soportados = new Set(Array.from(db.objectStoreNames).filter((n) => !STORES_EXCLUIDOS_BACKUP.includes(n)));
+    const aRestaurar = [];
+    for (const storeName of Object.keys(datos)) {
+        if (storeName === '__meta') continue; // metadatos del export: se ignoran
+        if (STORES_EXCLUIDOS_BACKUP.includes(storeName)) {
+            console.warn(`[importarTodo] El store "${storeName}" no se restaura (excluido por seguridad); se ignora.`);
+            continue;
+        }
+        if (!soportados.has(storeName)) {
+            console.warn(`[importarTodo] Store desconocido "${storeName}" en el backup; se ignora.`);
+            continue;
+        }
+        const valor = datos[storeName];
+        if (!Array.isArray(valor)) {
+            throw new Error(`Backup inválido: "${storeName}" debe ser una lista.`);
+        }
+        for (let i = 0; i < valor.length; i++) {
+            if (!esObjetoPlano(valor[i])) {
+                throw new Error(`Backup inválido: "${storeName}" contiene un elemento no válido (posición ${i + 1}).`);
+            }
+        }
+        aRestaurar.push(storeName);
+    }
+    if (aRestaurar.length === 0) return;
+
+    // UNA sola transacción sobre todos los stores: cualquier error aborta y nada cambia.
+    try {
+        await new Promise((resolve, reject) => {
+            let tx;
+            try {
+                tx = db.transaction(aRestaurar, 'readwrite');
+            } catch (err) { reject(err); return; }
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error || new Error('transacción abortada'));
+            tx.onerror = () => { /* el abort posterior rechaza con el error real */ };
+            try {
+                for (const storeName of aRestaurar) {
+                    const store = tx.objectStore(storeName);
+                    store.clear();
+                    for (const item of datos[storeName]) store.put(item);
+                }
+            } catch (err) {
+                try { tx.abort(); } catch (e) { /* ya abortada */ }
+                reject(err);
+            }
+        });
+    } catch (err) {
+        throw new Error(`No se pudo restaurar; no se modificó nada: ${err && err.message ? err.message : err}`);
+    }
+
+    limpiarCacheCompleto(); // recién después del commit
 }
