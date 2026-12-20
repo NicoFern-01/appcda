@@ -49,6 +49,15 @@ function urlSegura(url) {
     }
 }
 
+// src de <img>: solo http(s) y data:image raster en base64 (fotos guardadas en la app).
+// Devuelve '' si no es seguro; el llamador debe pasarlo por escapeHtml al interpolarlo.
+function srcImagenSegura(v) {
+    const s = String(v ?? '').trim();
+    if (/^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(s)) return s;
+    const u = urlSegura(s);
+    return /^https?:/i.test(u) ? u : '';
+}
+
 // ==================== COLORES DE VARIACIÓN DE LOS GRÁFICOS ====================
 // Colores semánticos de la app: una BAJA se pinta de rojo y una SUBA de verde.
 // Se usan en el gráfico de evolución (tramo a tramo) y en las variaciones de
@@ -259,7 +268,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (sessionStr) {
             try {
                 const sessionData = JSON.parse(sessionStr);
-                if (sessionData && sessionData.username) {
+                const inact = window.__CDA_MODULES__?.inactividad;
+                if (sessionData && sessionData.username && inact && inact.sesionExpirada()) {
+                    // Paso el maximo de inactividad mientras la pagina estaba cerrada/recargando:
+                    // no se restaura; se cierra con el mismo aviso.
+                    await window.__CDA_MODULES__.auth.cerrarPorInactividad();
+                } else if (sessionData && sessionData.username) {
                     const usuario = {
                         id: sessionData.id,
                         username: sessionData.username,
@@ -1322,7 +1336,7 @@ async function listarCompetencias() {
                 <div style="flex:1;min-width:200px;">
                     <button class="link-like" onclick="editarCompetencia(${idParaOnclick(comp.id)})">${escapeHtml(comp.nombre)}</button>${docBtn}
                     <div class="meta"><i class="fa-solid fa-hashtag"></i> ${codigoHtml}</div>
-                    <div class="meta">${formatearFechaVisual(comp.fechaInicio)} - ${formatearFechaVisual(comp.fechaFin)}</div>
+                    <div class="meta">${fechaSegura(comp.fechaInicio)} - ${fechaSegura(comp.fechaFin)}</div>
                 </div>
                 ${accionesHtml}
             </div>`;
@@ -1420,7 +1434,7 @@ async function listarCompetencias() {
             </div>
             <div class="data-card-meta"><i class="fa-solid fa-hashtag"></i> <span style="font-family:monospace;font-weight:600;">${codigoVisible}</span></div>
             <div class="data-card-meta"><i class="fa-solid fa-map-location-dot"></i> <span>${escapeHtml(circNombre)}</span></div>
-            <div class="data-card-meta"><i class="fa-solid fa-calendar-day"></i> <span>${formatearFechaVisual(comp.fechaInicio)} al ${formatearFechaVisual(comp.fechaFin)}</span></div>
+            <div class="data-card-meta"><i class="fa-solid fa-calendar-day"></i> <span>${fechaSegura(comp.fechaInicio)} al ${fechaSegura(comp.fechaFin)}</span></div>
             <div class="data-card-meta"><i class="fa-solid fa-user-tie"></i> <span>Personal por Competencia: <strong style="color:var(--accent);">${formatearMoneda(totalPersonal)}</strong></span></div>
             <div class="data-card-meta" style="color:var(--accent);">${montoFacturarHtml}</div>
             <div class="data-card-tags">${catNombres.map(n => `<span class="tag">${escapeHtml(n)}</span>`).join('')}</div>
@@ -1548,7 +1562,7 @@ async function verCompetencia(id) {
         ${totalGastosStatCard}
         <div class="stat-card" style="padding:1rem;"><div class="stat-info"><h3 style="font-size:0.85rem;">Gastos Personal</h3><p style="font-size:1.1rem;color:var(--accent);font-weight:700;"><i class="fa-solid fa-user-tie" style="font-size:0.9rem;margin-right:4px;"></i>${formatearMoneda(totalPersonal)}</p></div><div class="stat-icon"><i class="fa-solid fa-user-tie"></i></div></div>
         ${montoFacturarStatCard}
-        <div class="stat-card" style="padding:1rem;"><div class="stat-info"><h3 style="font-size:0.85rem;">Categorías</h3><p style="font-size:1rem;">${catNombres.slice(0, 3).join(', ')}${catNombres.length > 3 ? ` (+${catNombres.length - 3})` : ''}</p></div><div class="stat-icon"><i class="fa-solid fa-tag"></i></div></div>
+        <div class="stat-card" style="padding:1rem;"><div class="stat-info"><h3 style="font-size:0.85rem;">Categorías</h3><p style="font-size:1rem;">${catNombres.slice(0, 3).map(escapeHtml).join(', ')}${catNombres.length > 3 ? ` (+${catNombres.length - 3})` : ''}</p></div><div class="stat-icon"><i class="fa-solid fa-tag"></i></div></div>
         <div class="stat-card" style="padding:1rem;"><div class="stat-info"><h3 style="font-size:0.85rem;">Personal</h3><p style="font-size:1rem;">${staffNombres.length} asignados</p></div><div class="stat-icon"><i class="fa-solid fa-users"></i></div></div>
     `;
 
@@ -1563,8 +1577,8 @@ async function verCompetencia(id) {
     document.getElementById('ver-comp-info').innerHTML = `
         <div><strong>Autódromo:</strong> ${escapeHtml(circNombre)}</div>
         <div><strong>Código:</strong> <span style="font-family:monospace;">${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</span></div>
-        <div><strong>Fecha inicio:</strong> ${formatearFechaVisual(comp.fechaInicio)}</div>
-        <div><strong>Fecha fin:</strong> ${formatearFechaVisual(comp.fechaFin)}</div>
+        <div><strong>Fecha inicio:</strong> ${fechaSegura(comp.fechaInicio)}</div>
+        <div><strong>Fecha fin:</strong> ${fechaSegura(comp.fechaFin)}</div>
         ${calcInfo}
         <div><strong>Documentos:</strong> ${docLink}</div>
         <div><strong>Gastos simples:</strong> ${formatearMoneda(costoSinples)}</div>
@@ -1954,7 +1968,7 @@ async function listarGastos() {
         tr.innerHTML = `
             <td><strong>${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</strong></td>
             <td style="font-weight:600;">${escapeHtml(comp.nombre)}</td>
-            <td><span style="font-size:0.85rem;color:var(--text-secondary);">${formatearFechaVisual(comp.fechaInicio)}<br>${formatearFechaVisual(comp.fechaFin)}</span></td>
+            <td><span style="font-size:0.85rem;color:var(--text-secondary);">${fechaSegura(comp.fechaInicio)}<br>${fechaSegura(comp.fechaFin)}</span></td>
             <td><span style="font-size:0.85rem;color:var(--text-secondary);">${staffCount} asignados</span></td>
             <td style="font-size:0.85rem;color:var(--text-secondary);">${gastosCount} gastos</td>
             <td style="font-size:0.85rem;color:var(--text-secondary);">Personal: <strong style="color:var(--accent);">${formatearMoneda(totalPersonal)}</strong></td>
@@ -3172,10 +3186,10 @@ function renderPilotoPagina() {
         const importeTxt = formatearImporteARS(p.importe);
 
         const btnEditar = puedeEditarVista
-            ? `<button class="action-btn" onclick="editarPiloto('${idTxt}')" title="Editar piloto"><i class="fa-solid fa-pen-to-square"></i></button>`
+            ? `<button class="action-btn" onclick="editarPiloto(${escapeHtml(JSON.stringify(idTxt))})" title="Editar piloto"><i class="fa-solid fa-pen-to-square"></i></button>`
             : '';
         const btnEliminar = puedeEliminarVista
-            ? `<button class="action-btn delete" onclick="eliminarPiloto('${idTxt}')" title="Eliminar piloto"><i class="fa-solid fa-trash"></i></button>`
+            ? `<button class="action-btn delete" onclick="eliminarPiloto(${escapeHtml(JSON.stringify(idTxt))})" title="Eliminar piloto"><i class="fa-solid fa-trash"></i></button>`
             : '';
         const accionesHtml = btnEditar || btnEliminar
             ? `<td style="text-align:right;white-space:nowrap;">${btnEditar}${btnEliminar}</td>`
@@ -5144,7 +5158,7 @@ function renderAutorizacionesPagina() {
             : '<span style="color:var(--text-secondary);">—</span>';
 
         const tr = document.createElement('tr');
-        tr.innerHTML = `<tr>
+        tr.innerHTML = `
             <td style="font-weight:600;">${piloto}</td>
             <td>${escapeHtml(String(a.categoria || ''))}</td>
             <td style="text-align:center;white-space:nowrap;">${enlace}</td>
@@ -5152,7 +5166,7 @@ function renderAutorizacionesPagina() {
                 <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;margin-right:0.35rem;" title="Editar autorización (agregar o cambiar enlace)" data-id="${escapeHtml(String(a.id))}" onclick="editarAutorizacion(this.dataset.id)"><i class="fa-solid fa-pen-to-square"></i></button>
                 <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Eliminar autorización" data-id="${escapeHtml(String(a.id))}" onclick="eliminarAutorizacion(this.dataset.id)"><i class="fa-solid fa-trash"></i></button>
             </td>
-        </tr>`;
+        `;
         fragment.appendChild(tr);
     });
     tbody.appendChild(fragment);
@@ -8384,8 +8398,8 @@ async function actualizarResponsablePorCompetencia(valorPrecargado, nombreLibreP
         const personaOriginal = staff.find(s => String(s.id) === previo);
         const etiqueta = personaOriginal
             ? `${escapeHtml(personaOriginal.nombre)} ${escapeHtml(personaOriginal.apellido)} (responsable original)`
-            : `Responsable #${previo} (responsable original)`;
-        opciones += `<option value="${previo}">${etiqueta}</option>`;
+            : `Responsable #${escapeHtml(previo)} (responsable original)`;
+        opciones += `<option value="${escapeHtml(previo)}">${etiqueta}</option>`;
     }
 
     selectResp.innerHTML = opciones;
@@ -8462,6 +8476,11 @@ function formatearFechaVisual(fechaStr) {
     if (!fechaStr) return '';
     const p = fechaStr.split('-');
     return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : fechaStr;
+}
+
+// Fecha lista para interpolar en innerHTML (formatearFechaVisual no escapa)
+function fechaSegura(v) {
+    return escapeHtml(formatearFechaVisual(v));
 }
 
 // ==================== GESTOR DE CATEGORÍAS DE GASTOS ====================
@@ -8730,7 +8749,7 @@ function actualizarEstadoFirebaseUI() {
                     statusEl.innerHTML = `
                         <span style="color: #2ed573;">✅ Conectado a Firebase: <strong>${escapeHtml(config.projectId)}</strong></span>
                         <br>
-                        <small style="color: #ff9f43;">⚠️ Sincronización inicial: ${syncResult.message}</small>
+                        <small style="color: #ff9f43;">⚠️ Sincronización inicial: ${escapeHtml(syncResult.message)}</small>
                         <br>
                         <small style="color: var(--text-secondary);">Usá "Subir Datos Locales a la Nube" para sincronizar manualmente.</small>
                     `;
@@ -8937,10 +8956,10 @@ async function listarRendiciones() {
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td style="font-weight:600;">${r.id}</td>
+            <td style="font-weight:600;">${escapeHtml(String(r.id))}</td>
             <td>${comp ? escapeHtml(comp.nombre) : '-'}</td>
             <td>${circ ? escapeHtml(circ.nombre) : '-'}</td>
-            <td>${formatearFechaVisual(r.fecha)}</td>
+            <td>${fechaSegura(r.fecha)}</td>
             <td>${resp ? `${escapeHtml(resp.nombre)} ${escapeHtml(resp.apellido)}` : escapeHtml(r.responsableNombre || '-')}</td>
             <td style="text-align:center;">${cantGastos}</td>
             <td style="color:var(--accent);font-weight:700;">${formatearMoneda(totalGastos)}</td>
@@ -9063,7 +9082,7 @@ async function verRendicion(id) {
         <div class="stat-card" style="padding:1rem;">
             <div class="stat-info">
                 <h3 style="font-size:0.85rem;">Fecha</h3>
-                <p style="font-size:1rem;">${formatearFechaVisual(rendicion.fecha)}</p>
+                <p style="font-size:1rem;">${fechaSegura(rendicion.fecha)}</p>
             </div>
             <div class="stat-icon"><i class="fa-solid fa-calendar"></i></div>
         </div>
@@ -9092,8 +9111,8 @@ async function verRendicion(id) {
         <div><strong>Autódromo:</strong> ${circ ? escapeHtml(circ.nombre) : '-'}</div>
         <div><strong>Competencia:</strong> ${comp ? escapeHtml(comp.nombre) : '-'}</div>
         <div><strong>Código:</strong> <span class="blur-readonly" style="font-family:monospace;">${comp && comp.codigo ? escapeHtml(comp.codigo) : 'SIN CÓDIGO'}</span></div>
-        <div><strong>Fecha:</strong> ${formatearFechaVisual(rendicion.fecha)}</div>
-        <div><strong># Rendición:</strong> ${rendicion.id}</div>
+        <div><strong>Fecha:</strong> ${fechaSegura(rendicion.fecha)}</div>
+        <div><strong># Rendición:</strong> ${escapeHtml(String(rendicion.id))}</div>
     `;
     // XSS (HALLazgo 5): `observaciones` es texto libre escrito por el operador.
     // Sin escapar, un `<script>` o un `onerror` en ese campo se ejecutaba al
@@ -9126,7 +9145,7 @@ async function verRendicion(id) {
                 <td>${prov ? escapeHtml(prov.nombre) : '-'}</td>
                 <td>${escapeHtml(d.tipoComprobante || '-')}</td>
                 <td>${escapeHtml(d.numeroComprobante || '-')}</td>
-                <td>${formatearFechaVisual(d.fecha)}</td>
+                <td>${fechaSegura(d.fecha)}</td>
                 <td>${conc ? escapeHtml(conc.nombre) : '-'}</td>
                 <td style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(d.descripcion || '')}">${escapeHtml(d.descripcion || '-')}</td>
                 <td style="text-align:right;">${formatearMoneda(Number(d.basico || 0))}</td>
@@ -9624,7 +9643,7 @@ async function renderizarDetalleGastos() {
                 <td>${escapeHtml(proveedor)}</td>
                 <td>${escapeHtml(detalle.tipoComprobante || '-')}</td>
                 <td>${escapeHtml(detalle.numeroComprobante || '-')}</td>
-                <td>${formatearFechaVisual(detalle.fecha)}</td>
+                <td>${fechaSegura(detalle.fecha)}</td>
                 <td>${escapeHtml(concepto)}${detalle.excesoTope > 0 ? ` <span title="Supera el tope de combustible por ${formatearMoneda(detalle.excesoTope)}" style="color:#ff9f43;font-size:0.85rem;cursor:help;"><i class="fa-solid fa-triangle-exclamation"></i></span>` : ''}</td>
                 <td style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(detalle.descripcion || '')}">${escapeHtml(detalle.descripcion || '-')}</td>
                 <td style="text-align:right;font-weight:500;">${formatearMoneda(Number(detalle.basico || 0))}</td>
@@ -10584,7 +10603,7 @@ async function imprimirRendicion() {
     const circ = circuitos.find(c => Number(c.id) === Number(datos.autodromoId));
     const resp = staff.find(s => Number(s.id) === Number(datos.responsableId));
 
-    let html = `<html><head><meta charset="utf-8"><title>Rendición #${rendicionActual.id || 'Nueva'}</title>
+    let html = `<html><head><meta charset="utf-8"><title>Rendición #${escapeHtml(String(rendicionActual.id || 'Nueva'))}</title>
     <style>
         body { font-family: Arial, sans-serif; padding: 2rem; color: #333; }
         h1 { border-bottom: 2px solid #ff4757; padding-bottom: 0.5rem; }
@@ -10597,7 +10616,7 @@ async function imprimirRendicion() {
         .totals .label { font-size: 0.8rem; color: #666; }
         .totals .value { font-size: 1.2rem; font-weight: bold; color: #ff4757; }
     </style></head><body>
-    <h1>Rendición de Gastos ${rendicionActual.id ? '#'.concat(rendicionActual.id) : ''}</h1>
+    <h1>Rendición de Gastos ${rendicionActual.id ? '#'.concat(escapeHtml(String(rendicionActual.id))) : ''}</h1>
     <p><strong>Competencia:</strong> ${comp ? escapeHtml(comp.nombre) : '-'} | <strong>Autódromo:</strong> ${circ ? escapeHtml(circ.nombre) : '-'} | <strong>Responsable:</strong> ${resp ? escapeHtml(resp.nombre + ' ' + resp.apellido) : escapeHtml(datos.responsableNombre || '-')}</p>
     <p><strong>Fecha:</strong> ${escapeHtml(datos.fecha)} | <strong>Estado:</strong> ${escapeHtml(datos.estado)}</p>
     <p><strong>Observaciones:</strong> ${escapeHtml(datos.observaciones || '-')}</p>`;
@@ -10613,7 +10632,7 @@ async function imprimirRendicion() {
             var conc = await obtenerNombreConcepto(d.conceptoId);
             html += `<tr>
                 <td>${idx+1}</td><td>${escapeHtml(prov)}</td><td>${escapeHtml(d.tipoComprobante || '-')}</td>
-                <td>${escapeHtml(d.numeroComprobante || '-')}</td><td>${formatearFechaVisual(d.fecha)}</td>
+                <td>${escapeHtml(d.numeroComprobante || '-')}</td><td>${fechaSegura(d.fecha)}</td>
                 <td>${escapeHtml(conc)}</td>
                 <td style="text-align:right;">${formatearMoneda(Number(d.basico || 0))}</td>
                 <td style="text-align:right;">${formatearMoneda(Number(d.iva || 0))}</td>
@@ -11027,7 +11046,7 @@ async function renderDashboardInventario() {
             <div class="mov-icon"><i class="fa-solid ${c.icono}"></i></div>
             <div class="mov-info">
                 <div class="mov-title">${escapeHtml(artName)}</div>
-                <div class="mov-meta">${escapeHtml(c.label)} • ${escapeHtml(mov.motivo || '')} • ${formatearFechaVisual(mov.fecha)}</div>
+                <div class="mov-meta">${escapeHtml(c.label)} • ${escapeHtml(mov.motivo || '')} • ${fechaSegura(mov.fecha)}</div>
             </div>
             <div class="mov-qty">${c.signo}${c.cantidad}</div>
         `;
@@ -11355,7 +11374,7 @@ async function verArticulo(id) {
         stock = tallesArt.reduce((s, t) => s + Number(t.stock || 0), 0);
         stockDetalle = tallesArt.map(t => {
             const talle = talles.find(tl => tl.id === Number(t.talleId));
-            return `${escapeHtml(talle ? talle.nombre : '?')}: ${t.stock}`;
+            return `${escapeHtml(talle ? talle.nombre : '?')}: ${Number(t.stock) || 0}`;
         }).join(', ') || 'Sin stock por talle';
     } else {
         stock = Number(art.stockUnico || 0);
@@ -11380,7 +11399,7 @@ async function verArticulo(id) {
                         <div class="form-title"><i class="fa-solid fa-circle-info"></i> Información General</div>
                         <div id="ver-art-info" style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;padding:0.5rem 0;"></div>
                     </div>
-                    ${art.imagenPrincipal ? `<div class="form-card" style="margin-bottom:1rem;"><div class="form-title"><i class="fa-solid fa-image"></i> Imagen Principal</div><img src="${escapeHtml(art.imagenPrincipal)}" style="max-width:100%;max-height:300px;border-radius:8px;" onerror="this.style.display='none'"></div>` : ''}
+                    ${art.imagenPrincipal ? `<div class="form-card" style="margin-bottom:1rem;"><div class="form-title"><i class="fa-solid fa-image"></i> Imagen Principal</div><img src="${escapeHtml(srcImagenSegura(art.imagenPrincipal))}" style="max-width:100%;max-height:300px;border-radius:8px;" onerror="this.style.display='none'"></div>` : ''}
                     ${imagenes.length > 0 ? `<div class="form-card" style="margin-bottom:1rem;"><div class="form-title"><i class="fa-solid fa-images"></i> Galería</div><div class="article-gallery" id="ver-art-galeria"></div></div>` : ''}
                     <div class="form-card">
                         <div class="form-title"><i class="fa-solid fa-warehouse"></i> Stock</div>
@@ -11412,7 +11431,7 @@ async function verArticulo(id) {
         ${art.marca ? `<div><strong>Marca:</strong> ${escapeHtml(art.marca)}</div>` : ''}
         ${art.modelo ? `<div><strong>Modelo:</strong> ${escapeHtml(art.modelo)}</div>` : ''}
         ${art.color ? `<div><strong>Color:</strong> ${escapeHtml(art.color)}</div>` : ''}
-        <div><strong>Stock Mínimo:</strong> ${art.stockMinimo || 0}</div>
+        <div><strong>Stock Mínimo:</strong> ${Number(art.stockMinimo) || 0}</div>
         <div><strong>Controla Talles:</strong> ${art.controlaTalles ? 'Sí' : 'No'}</div>
         ${art.observaciones ? `<div style="grid-column:1/-1;"><strong>Observaciones:</strong> ${escapeHtml(art.observaciones)}</div>` : ''}
     `;
@@ -11423,7 +11442,7 @@ async function verArticulo(id) {
         document.getElementById('ver-art-stock').innerHTML = (tallesArt.length > 0 ? 
             `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0.75rem;">${tallesArt.map(t => {
                 const talle = talles.find(tl => tl.id === Number(t.talleId));
-                return `<div style="background:var(--bg-secondary);padding:0.75rem;border-radius:6px;text-align:center;"><div style="font-size:0.85rem;color:var(--text-secondary);">${escapeHtml(talle ? talle.nombre : '?')}</div><div style="font-size:1.3rem;font-weight:700;color:var(--accent-blue);">${t.stock || 0}</div></div>`;
+                return `<div style="background:var(--bg-secondary);padding:0.75rem;border-radius:6px;text-align:center;"><div style="font-size:0.85rem;color:var(--text-secondary);">${escapeHtml(talle ? talle.nombre : '?')}</div><div style="font-size:1.3rem;font-weight:700;color:var(--accent-blue);">${Number(t.stock) || 0}</div></div>`;
             }).join('')}</div>` : '<span style="color:var(--text-secondary);">Sin stock configurado por talle.</span>') + stockUbiHtml;
     } else {
         document.getElementById('ver-art-stock').innerHTML = `<span style="font-weight:700;font-size:1.4rem;color:var(--accent);">${stock}</span> <span style="color:var(--text-secondary);">unidades en stock</span>` + stockUbiHtml;
@@ -11449,7 +11468,7 @@ async function verArticulo(id) {
             const imgEl = document.createElement('img');
             imgEl.alt = 'Imagen';
             imgEl.addEventListener('error', function () { this.style.display = 'none'; });
-            imgEl.src = img && img.url ? String(img.url) : '';
+            imgEl.src = img && img.url ? srcImagenSegura(img.url) : '';
             item.appendChild(imgEl);
             gal.appendChild(item);
         });
@@ -11899,7 +11918,7 @@ async function renderizarSizeMatrix() {
         item.className = 'size-matrix-item';
         item.innerHTML = `
             <span class="size-label">${escapeHtml(t.nombre)}</span>
-            <input type="number" class="size-input" data-talle-id="${t.id}" min="0" value="0" placeholder="0">
+            <input type="number" class="size-input" data-talle-id="${escapeHtml(String(t.id))}" min="0" value="0" placeholder="0">
         `;
         container.appendChild(item);
     });
@@ -11912,7 +11931,7 @@ function renderizarGaleriaArticulo() {
         const item = document.createElement('div');
         item.className = 'article-gallery-item';
         item.innerHTML = `
-            <img src="${escapeHtml(img.url)}" alt="Imagen ${idx+1}" onerror="this.style.display='none'">
+            <img src="${escapeHtml(srcImagenSegura(img.url))}" alt="Imagen ${idx+1}" onerror="this.style.display='none'">
             <button type="button" class="gallery-remove" onclick="eliminarImagenArticulo(${idx})">&times;</button>
         `;
         container.appendChild(item);
@@ -12518,7 +12537,7 @@ async function listarMovimientosInventario() {
 
         const item = document.createElement('div');
         item.className = `movement-item ${c.clase}`;
-        const fecha = mov.fecha ? formatearFechaVisual(mov.fecha) : '-';
+        const fecha = mov.fecha ? fechaSegura(mov.fecha) : '-';
         const observacionVisible = (mov.observaciones || '').trim();
         const mostrarObservacion = !(observacionVisible.includes('Entrega #') || observacionVisible.includes('persona ID:') || observacionVisible.includes('persona:'));
         const movimientoDeEntrega = movimientoPerteneceAEntregaV9(mov);
@@ -12806,7 +12825,7 @@ async function editarMovimientoInventario(id) {
         const [talles, articuloTalles] = await Promise.all([getTodos('talles'), getTodos('articuloTalles')]);
         articuloTalles.filter(at => Number(at.articuloId) === Number(mov.articuloId)).forEach(at => {
             const infoT = talles.find(t => Number(t.id) === Number(at.talleId));
-            selTalle.innerHTML += `<option value="${at.talleId}">${infoT ? escapeHtml(infoT.nombre) : 'Talle ' + at.talleId}</option>`;
+            selTalle.innerHTML += `<option value="${escapeHtml(String(at.talleId))}">${infoT ? escapeHtml(infoT.nombre) : 'Talle ' + escapeHtml(String(at.talleId))}</option>`;
         });
         selTalle.value = mov.talleId != null ? String(Number(mov.talleId)) : '';
         talleGroup.style.display = '';
@@ -13613,8 +13632,8 @@ async function listarCategoriasInventario() {
     catBody.innerHTML = categorias.map(c => {
         const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                ${puedeEditar('editar') ? `<button class="action-btn" onclick='editarCategoriaInventario(${JSON.stringify(c.id)})'><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick='eliminarCategoriaInventario(${JSON.stringify(c.id)})'><i class="fa-solid fa-trash"></i></button>` : ''}
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCategoriaInventario(${escapeHtml(JSON.stringify(c.id))})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCategoriaInventario(${escapeHtml(JSON.stringify(c.id))})"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         const tallesBadge = c.controlaTalles ? '<span class="badge badge-info">Sí</span>' : '<span class="badge badge-secondary">No</span>';
@@ -13633,8 +13652,8 @@ async function listarCategoriasInventario() {
     talleBody.innerHTML = talles.map(t => {
         const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                ${puedeEditar('editar') ? `<button class="action-btn" onclick='editarTalle(${JSON.stringify(t.id)})'><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick='eliminarTalle(${JSON.stringify(t.id)})'><i class="fa-solid fa-trash"></i></button>` : ''}
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarTalle(${escapeHtml(JSON.stringify(t.id))})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarTalle(${escapeHtml(JSON.stringify(t.id))})"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         return `<tr>
@@ -13651,8 +13670,8 @@ async function listarCategoriasInventario() {
         const catName = cat ? cat.nombre : '-';
         const acciones = puedeEditar('editar') || puedeEditar('eliminar') ? `
             <td style="text-align:right;">
-                ${puedeEditar('editar') ? `<button class="action-btn" onclick='editarSubcategoria(${JSON.stringify(s.id)})'><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick='eliminarSubcategoria(${JSON.stringify(s.id)})'><i class="fa-solid fa-trash"></i></button>` : ''}
+                ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarSubcategoria(${escapeHtml(JSON.stringify(s.id))})"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarSubcategoria(${escapeHtml(JSON.stringify(s.id))})"><i class="fa-solid fa-trash"></i></button>` : ''}
             </td>
         ` : '';
         return `<tr>
@@ -13966,7 +13985,7 @@ async function listarEntregas() {
         card.innerHTML = `
             <div class="delivery-header">
                 <span class="delivery-person"><i class="fa-solid fa-user"></i> ${escapeHtml(persName)}</span>
-                <span class="delivery-date">${formatearFechaVisual(entrega.fecha)}</span>
+                <span class="delivery-date">${fechaSegura(entrega.fecha)}</span>
             </div>
             <div style="font-size:0.85rem;color:var(--text-secondary);margin-bottom:0.75rem;">
                 <i class="fa-solid fa-trophy"></i> ${escapeHtml(compName)}
@@ -13987,14 +14006,14 @@ async function listarEntregas() {
             card.querySelector('.delivery-items').innerHTML += `
                 <div class="delivery-item">
                     <span>${escapeHtml(artName)}${escapeHtml(talleText)}</span>
-                    <span class="item-qty">x${det.cantidad}</span>
+                    <span class="item-qty">x${Number(det.cantidad) || 0}</span>
                 </div>
             `;
         }
 
         card.innerHTML += `
             <div style="margin-top:0.75rem;padding-top:0.5rem;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;">
-                <span style="font-size:0.8rem;color:var(--text-secondary);">#${entrega.id}</span>
+                <span style="font-size:0.8rem;color:var(--text-secondary);">#${escapeHtml(String(entrega.id))}</span>
                 ${puedeEditar('eliminar') ? `
                     <div style="display:flex;gap:0.5rem;">
                         <button class="action-btn delete" onclick="eliminarEntrega(${idParaOnclick(entrega.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>
@@ -15366,7 +15385,7 @@ function renderizarAlojamientos(lista) {
         card.className = 'alojamiento-card';
 
         const fotoHtml = a.fotoUrl
-            ? `<div class="alojamiento-card-img"><img src="${escapeHtml(a.fotoUrl)}" alt="${escapeHtml(a.nombre)}" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-hotel\\'></i>'"></div>`
+            ? `<div class="alojamiento-card-img"><img src="${escapeHtml(srcImagenSegura(a.fotoUrl))}" alt="${escapeHtml(a.nombre)}" onerror="this.parentElement.innerHTML='<i class=\\'fa-solid fa-hotel\\'></i>'"></div>`
             : `<div class="alojamiento-card-img"><i class="fa-solid fa-hotel"></i></div>`;
 
         // Construir URL de Google Maps con la dirección completa
@@ -15391,7 +15410,7 @@ function renderizarAlojamientos(lista) {
             <div class="alojamiento-card-body">
                 <div class="alojamiento-card-title">
                     <span>${escapeHtml(a.nombre)}</span>
-                    ${a.capacidad ? `<span class="capacidad-badge"><i class="fa-solid fa-users"></i> ${a.capacidad}</span>` : ''}
+                    ${a.capacidad ? `<span class="capacidad-badge"><i class="fa-solid fa-users"></i> ${escapeHtml(String(a.capacidad ?? ''))}</span>` : ''}
                 </div>
                 <div class="alojamiento-card-meta">
                     <div class="meta-item"><i class="fa-solid fa-location-dot"></i> ${escapeHtml(a.direccion)}</div>
@@ -15495,7 +15514,7 @@ async function verAlojamiento(id) {
 
     const fotoCont = document.getElementById('ver-alojamiento-foto');
     fotoCont.innerHTML = a.fotoUrl
-        ? `<img src="${escapeHtml(a.fotoUrl)}" alt="${escapeHtml(a.nombre)}" style="max-width:100%;max-height:300px;border-radius:12px;border:1px solid var(--border-color);object-fit:cover;" onerror="this.style.display='none'">`
+        ? `<img src="${escapeHtml(srcImagenSegura(a.fotoUrl))}" alt="${escapeHtml(a.nombre)}" style="max-width:100%;max-height:300px;border-radius:12px;border:1px solid var(--border-color);object-fit:cover;" onerror="this.style.display='none'">`
         : '<div style="font-size:4rem;color:var(--text-secondary);"><i class="fa-solid fa-hotel"></i></div>';
 
     const direccionCompleta = [a.direccion, a.ciudad, a.provincia].filter(Boolean).join(', ');
@@ -15509,7 +15528,7 @@ async function verAlojamiento(id) {
         <div><strong>Teléfono:</strong> ${escapeHtml(a.telefono || '-')}</div>
         <div><strong>Email:</strong> ${a.email ? `<a href="mailto:${escapeHtml(a.email)}" style="color:var(--accent-blue);">${escapeHtml(a.email)}</a>` : '-'}</div>
         <div><strong>Sitio Web:</strong> ${a.web ? (urlSegura(a.web) ? `<a href="${escapeHtml(urlSegura(a.web))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-blue);">${escapeHtml(a.web)}</a>` : escapeHtml(a.web)) : '-'}</div>
-        <div><strong>Capacidad:</strong> ${a.capacidad ? `${a.capacidad} personas` : '-'}</div>
+        <div><strong>Capacidad:</strong> ${a.capacidad ? `${escapeHtml(String(a.capacidad ?? ''))} personas` : '-'}</div>
         <div><strong>Ubicación:</strong> <a href="${mapsUrl}" target="_blank" style="color:var(--accent-green);"><i class="fa-solid fa-map-location-dot"></i> Ver en Google Maps</a></div>
     `;
 
@@ -15822,7 +15841,7 @@ function renderInscripcionPagina() {
         const estado = p.estadoInscripcion || 'pendiente';
         const estadoClase = estado === 'cancelada' ? 'badge badge-danger' : 'badge badge-warning';
         const dniEsc = escapeHtml(String(p.pilotoDni || ''));
-        const acciones = `<td class="editor-only" style="text-align:right;white-space:nowrap;"><button type="button" class="btn btn-secondary btn-sm" onclick="editarInscripcion('${escapeHtml(p.id)}')" title="Editar inscripción"><i class="fa-solid fa-pen-to-square"></i></button> <button type="button" class="btn btn-secondary btn-sm" onclick="eliminarInscripcion('${escapeHtml(p.id)}')" title="Cancelar inscripción"><i class="fa-solid fa-trash"></i></button></td>`;
+        const acciones = `<td class="editor-only" style="text-align:right;white-space:nowrap;"><button type="button" class="btn btn-secondary btn-sm" onclick="editarInscripcion(${escapeHtml(JSON.stringify(String(p.id ?? '')))})" title="Editar inscripción"><i class="fa-solid fa-pen-to-square"></i></button> <button type="button" class="btn btn-secondary btn-sm" onclick="eliminarInscripcion(${escapeHtml(JSON.stringify(String(p.id ?? '')))})" title="Cancelar inscripción"><i class="fa-solid fa-trash"></i></button></td>`;
         const tr = document.createElement('tr');
         tr.innerHTML = `<td>${escapeHtml(piloto)}</td><td>${dniEsc}</td><td>${escapeHtml(categoria)}</td><td>${escapeHtml(numeroKart)}</td><td>${escapeHtml(competencia)}</td><td class="text-center"><span class="${estadoClase}">${escapeHtml(estado)}</span></td>${acciones}`;
         fragment.appendChild(tr);

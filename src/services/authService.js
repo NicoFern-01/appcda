@@ -29,6 +29,7 @@
 // ============================================================
 
 import { construirIdentidadLogin, esAdminAncla, extraerUsernameDeEmail } from './authCredentials.js';
+import * as inactividad from './inactividadService.js';
 
 /**
  * ID de documento en `usuarios`: el username en minusculas (misma clave que
@@ -280,6 +281,9 @@ export function iniciarSesion(usuario) {
     ? 'designaciones-personal'
     : 'dashboard';
   if (switchView) switchView(vistaInicial);
+
+  // Cierre por inactividad (30 min): arranca con la sesion, tanto en login como al restaurar.
+  inactividad.iniciar(cerrarPorInactividad);
 }
 
 /**
@@ -665,6 +669,19 @@ export async function handleLogout() {
     ? await mostrarConfirmacion('Cerrar sesión', '¿Deseas cerrar la sesión?', 'question')
     : true;
   if (!confirmado) return;
+  await cerrarSesion();
+}
+
+/** Cierra la sesion por inactividad (sin confirmacion) y avisa al usuario. */
+export async function cerrarPorInactividad() {
+  await cerrarSesion();
+  const mostrarToast = lecturaGlobal('mostrarToast');
+  if (mostrarToast) mostrarToast('Tu sesión se cerró por inactividad (30 min)', 'warning');
+}
+
+/** Logica de cierre compartida (sin confirmacion): Firebase Auth + limpieza local + pantalla de login. */
+async function cerrarSesion() {
+  inactividad.detener();
 
   // Cierre de sesion en Firebase Auth (ademas de limpiar la sesion local).
   try {
@@ -693,6 +710,7 @@ export const authService = {
   intentarLoginLocal,
   iniciarSesion,
   handleLogout,
+  cerrarPorInactividad,
   revalidarSesion,
   getUsuarioActual() {
     return typeof globalThis !== 'undefined' ? (globalThis.currentUser ?? null) : null;

@@ -2,7 +2,21 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
-## Sesión 20/12/2026 (m): Control AAV — "Importar informe" (SIN EJECUTAR tests)
+## Sesión 20/12/2026 (o): inactividad 30 min + endurecimiento de sinks innerHTML (S9) — suite 196 ok / 2 omitidas; pendiente commit/deploy
+- Inactividad: `src/services/inactividadService.js` (30 min, aviso a los 28, revisión cada 30 s, `cda_ultima_actividad` en sessionStorage con throttle 15 s); `authService.cerrarSesion/cerrarPorInactividad`; restauración tras F5 respeta el límite (app.js); `main.js` expone `__CDA_MODULES__.inactividad`. Cuota Firebase: 0. Test: tests/sesion-inactividad.spec.js (4).
+- Auditoría innerHTML: 325 sinks, 283 seguros, ~42 de riesgo corregidos en app.js: `fechaSegura()` (escapa formatearFechaVisual) en ~12 vistas, `srcImagenSegura()` para src de imágenes (solo https/http y data:image png/jpg/gif/webp; SVG ya no), números con Number(), ids en onclick con `escapeHtml(JSON.stringify(id))`, atributos escapados, `<tr>` anidado quitado en autorizaciones. Test: tests/xss-sinks-s9.spec.js.
+- Sin tocar (propuesta pendiente, es cambio de arquitectura): el importador de backup JSON (`importarDatos`) no sanea tipos ni contenido; `schemaValidator` solo valida presencia. Quedan `innerHTML +=` en bucles (rendimiento, no XSS) y CSP `unsafe-inline`.
+
+## Sesión 20/12/2026 (n): responsive, formatos AAV, historial limpio, permisos — DESPLEGADO (commits 150c780, f153c6c, 2fc71a0, 91e27fa; luego reescritura de historial → main en 91e27fa tras filter-branch)
+- (m) verificado: control-aav 22/22 pasan; importar informe desplegado.
+- Responsive: medido en 360/768/1280 (23 vistas, datos vacíos): sin desborde horizontal. styles.css (≤768px): objetivos táctiles 36-40px (menú, botones, selects, .action-btn, checkbox/radio 22px, a.link-like). Pendiente: probar en celular real con datos reales.
+- Control AAV: parsers CDA/WEB/AAV aceptan formato simple por alias de encabezado (FACT/NRO DE FACTURA, NombrePiloto, etc.) como respaldo del formato original (tests b3/b4).
+- Seguridad: padrón real eliminado del historial de `main` (filter-branch, 102 commits, árbol idéntico) y `gh-pages` republicado con `--no-history` (1 commit). Repo es PÚBLICO. Backup con el padrón: `..\appcda-backup-mirror-padron.git` (borrar/cifrar). Quedan copias locales en refs/agents, refs/cline y refs/stash. Falta, si se desea, pedir a GitHub Support purgar vistas cacheadas. Cualquier otro clon debe re-clonarse.
+- Bug permisos: `recolectarPermisosDelModal` ahora incluye módulos sin checks ({}); antes `normalizarPermisos` reponía 'designaciones-personal' desde el preset del rol. Test: tests/usuarios-permisos-edicion.spec.js. Verificado por el usuario en producción.
+- Análisis (solo lectura) de migración a Vercel: ver lista P0/P1/P2 en la conversación (proyecto Firebase dev/prod, dominios autorizados, restricción de API key, vercel.json con CSP/HSTS, quitar código de desarrollo, etc.). CSP `apis.google.com`: se deja (Firebase Auth la carga en móvil).
+- Pendientes: ~311 innerHTML sin auditar y CSP unsafe-inline; firebase-tools 16 (15 vulns transitivas); logout por inactividad; política de sync al restaurar backup; error `Object` de descarga de tiposMovimiento/tiposSancion/ubicacionesInventario (falta consola expandida); repo a privado en la mudanza.
+
+## Sesión 20/12/2026 (m): Control AAV — "Importar informe" (tests corridos en sesión n: pasan)
 - Botón `#btn-importar-informe-aav` + `#aav-file-importar` (index.html, cabecera del historial); `importarInformeAav` (app.js); en `src/services/controlAavService.js`: `parsearInformeExportado`, `calcularKpisDesdeResultados`, `firmaDeComparativa`, `construirDocumentoImportado`. Lee el CSV/XLS exportado (CABECERA_EXPORT), recalcula KPIs desde filas (el export no trae piloto/importes/fechas AAV ni totales CDA/WEB), doc con `importado:true`, `fechaImportacion`, `firma`. Valida extensión, 5 MB, columnas, valores, ≤20000 filas; duplicado (firma) pide confirmación; permiso `crear`. Cuota: 1 escritura por importación, 0 lecturas de nube. Tests (k-xls, k-csv, l, m, n) en tests/control-aav.spec.js: pendientes de correr.
 
 ## Sesión 20/12/2026 (l): sesión que muere al cerrar el navegador + rediseño Control AAV — pendiente de suite/deploy
