@@ -186,6 +186,61 @@ test.describe('Funcion control AAV — normalizadores y parsers', () => {
     expect(r.errGrande).toContain('15 MB');
     expect(r.errSinLector).toContain('Excel');
   });
+
+  test('(b3) formatos simples: CDA, WEB y AAV por alias; el formato original no cambia', async ({ page }) => {
+    await abrirApp(page);
+    const r = await page.evaluate(() => {
+      const s = window.__CDA_MODULES__.controlAav;
+      const cda = s.parsearCda([
+        'FECHA,FACT,IMPORTE,RAZON SOCIAL,,NRO DE FACTURA',
+        '15/01/2026,66300015514,1000,JUAN PEREZ,,66300015514',
+        '16/01/2026,067000021626,"750,50",ANA GOMEZ,,067000021626',
+        '17/01/2026,,5,SIN FACTURA,,',
+      ].join('\n'));
+      const web = s.parsearWeb('NumeroFactura,FechaPago,ValorUnitario,NombrePiloto\n55,01/03/2026,2000,ana gomez');
+      const aav = s.parsearAav('Piloto,Importe,Fecha de Pago,Nro Factura\nPEREZ JUAN,1000,15/01/2026,66300015514');
+      // El formato original sigue dando lo mismo (091 filtrado, PTO VTA + NUMERO)
+      const cdaOrig = s.parsearCda('PTO VTA;NUMERO;FECHA;RAZON SOCIAL;CAB/ITEM;NETO C/DESC;TOTAL S/DESC\n1;1234;15/01/2026;JUAN PEREZ;091;1000;1000\n1;1234;15/01/2026;JUAN PEREZ;092;5;5');
+      const webOrig = s.parsearWeb('NumeroFactura,FechaPago,ValorUnitario,TotalFacturado,Apellido,Nombre\n2,16/01/2026,450,450,GOMEZ,ANA');
+      let err = '';
+      try { s.parsearCda('PTO VTA;NUMERO\n1;1'); } catch (e) { err = e.message; }
+      return { cda, web, aav, cdaOrig, webOrig, err };
+    });
+    expect(r.cda).toEqual([
+      { factura: '66300015514', piloto: 'JUAN PEREZ', importe: 1000, fecha: '2026-01-15' },
+      { factura: '67000021626', piloto: 'ANA GOMEZ', importe: 750.5, fecha: '2026-01-16' },
+    ]);
+    expect(r.web).toEqual([{ factura: '55', piloto: 'ana gomez', importe: 2000, fecha: '2026-03-01' }]);
+    expect(r.aav).toEqual([{ factura: '66300015514', piloto: 'PEREZ JUAN', importe: 1000, fecha: '2026-01-15' }]);
+    expect(r.cdaOrig).toEqual([{ factura: '100001234', piloto: 'JUAN PEREZ', importe: 1000, fecha: '2026-01-15' }]);
+    expect(r.webOrig).toEqual([{ factura: '2', piloto: 'GOMEZ ANA', importe: 450, fecha: '2026-01-16' }]);
+    expect(r.err).toContain('CAB/ITEM');
+  });
+
+  test('(b4) comparación completa con los 3 formatos simples', async ({ page }) => {
+    await abrirApp(page);
+    const r = await page.evaluate(() => {
+      const s = window.__CDA_MODULES__.controlAav;
+      const aav = s.parsearAav([
+        'Piloto,Importe,Fecha de Pago,Nro Factura',
+        'PEREZ JUAN,1000,15/01/2026,66300015514',
+        'GOMEZ ANA,750.5,16/01/2026,67000021626',
+        'LOPEZ LUIS,300,17/01/2026,55',
+      ].join('\n'));
+      const cda = s.parsearCda([
+        'FECHA,FACT,IMPORTE,RAZON SOCIAL,,NRO DE FACTURA',
+        '15/01/2026,66300015514,1000,JUAN PEREZ,,66300015514',
+        '16/01/2026,067000021626,750.5,ANA GOMEZ,,067000021626',
+      ].join('\n'));
+      const web = s.parsearWeb('NumeroFactura,FechaPago,ValorUnitario,NombrePiloto\n55,17/01/2026,300,luis lopez');
+      return s.compararFuentes(aav, cda, web, { modoInteligente: true });
+    });
+    expect(r.resultados.map((x) => [x.estado, x.nombre, x.importe, x.fecha, x.origen])).toEqual([
+      ['FACTURA ENCONTRADA', 'NOMBRE IGUAL', 'IMPORTE CORRECTO', 'FECHA IGUAL', 'CDA'],
+      ['FACTURA ENCONTRADA', 'NOMBRE IGUAL', 'IMPORTE CORRECTO', 'FECHA IGUAL', 'CDA'],
+      ['FACTURA ENCONTRADA', 'NOMBRE IGUAL', 'IMPORTE CORRECTO', 'FECHA IGUAL', 'WEB'],
+    ]);
+  });
 });
 
 test.describe('Funcion control AAV — comparación', () => {

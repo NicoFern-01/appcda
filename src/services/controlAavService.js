@@ -317,6 +317,87 @@ function col(fila, nombre) {
   return fila[claveEncabezado(nombre)];
 }
 
+// Esquema generico por alias de encabezado (respaldo cuando el esquema original no aplica).
+const ALIAS_GENERICOS = Object.freeze({
+  factura: ['NRO DE FACTURA', 'NRO FACTURA', 'NUMERO DE FACTURA', 'NUMEROFACTURA', 'N FACTURA', 'NRO COMPROBANTE', 'FACT', 'FACTURA', 'COMPROBANTE'],
+  fecha: ['FECHA DE PAGO', 'FECHAPAGO', 'FECHA PAGO', 'FECHA'],
+  importe: ['IMPORTE', 'VALORUNITARIO', 'VALOR UNITARIO', 'TOTALFACTURADO', 'NETO C/DESC', 'TOTAL S/DESC', 'MONTO', 'TOTAL'],
+  nombre: ['PILOTO', 'NOMBREPILOTO', 'NOMBRE PILOTO', 'RAZON SOCIAL', 'NOMBRE Y APELLIDO', 'APELLIDO Y NOMBRE']
+});
+const CLAVES_GENERICAS = Object.freeze(Object.fromEntries(
+  Object.entries(ALIAS_GENERICOS).map(([campo, lista]) => [campo, lista.map(claveEncabezado)])
+));
+
+/** Busca (primeras 30 filas) un encabezado que cumpla el esquema generico. null si ninguno. */
+function filasGenericas(matrices) {
+  for (const matriz of matrices) {
+    const limite = Math.min(matriz.length, 30);
+    for (let i = 0; i < limite; i++) {
+      const claves = (matriz[i] || []).map(claveEncabezado);
+      const tiene = (lista) => lista.some((c) => claves.includes(c));
+      const nombreOk = tiene(CLAVES_GENERICAS.nombre) || (claves.includes('APELLIDO') && claves.includes('NOMBRE'));
+      if (!(tiene(CLAVES_GENERICAS.factura) && tiene(CLAVES_GENERICAS.fecha) && tiene(CLAVES_GENERICAS.importe) && nombreOk)) continue;
+      const filas = [];
+      for (let r = i + 1; r < matriz.length; r++) {
+        const cruda = matriz[r] || [];
+        if (cruda.every(celdaVacia)) continue;
+        const obj = {};
+        claves.forEach((clave, c) => { if (clave && !(clave in obj)) obj[clave] = cruda[c]; });
+        filas.push(obj);
+      }
+      return filas;
+    }
+  }
+  return null;
+}
+
+/** Lee con el esquema original; si no aplica, prueba el generico; si tampoco, lanza el error original. */
+function leerFilasConRespaldo(entrada, etiqueta, obligatorias, grupos) {
+  const matrices = aMatrices(entrada);
+  try {
+    return { original: true, filas: filasPorEncabezado(matrices, obligatorias, grupos, etiqueta) };
+  } catch (e) {
+    const genericas = filasGenericas(matrices);
+    if (!genericas) throw e;
+    return { original: false, filas: genericas };
+  }
+}
+
+function valorAlias(fila, campo) {
+  for (const clave of CLAVES_GENERICAS[campo]) {
+    const v = fila[clave];
+    if (!celdaVacia(v)) return v;
+  }
+  return '';
+}
+
+/** Registros { factura, piloto, importe, fecha } desde filas del esquema generico (sin filtro 091). */
+function registrosGenericos(filas) {
+  const out = [];
+  for (const f of filas) {
+    let factura = '';
+    for (const clave of CLAVES_GENERICAS.factura) {
+      factura = normalizarNroFactura(f[clave]);
+      if (factura) break;
+    }
+    if (!factura) continue;
+    let piloto = textoCelda(valorAlias(f, 'nombre'));
+    if (!piloto) piloto = `${textoCelda(f.APELLIDO)} ${textoCelda(f.NOMBRE)}`.trim();
+    let importe = NaN;
+    for (const clave of CLAVES_GENERICAS.importe) {
+      importe = normalizarImporte(f[clave]);
+      if (Number.isFinite(importe)) break;
+    }
+    let fecha = '';
+    for (const clave of CLAVES_GENERICAS.fecha) {
+      fecha = normalizarFechaISO(f[clave]);
+      if (fecha) break;
+    }
+    out.push({ factura, piloto, importe, fecha });
+  }
+  return out;
+}
+
 function textoCelda(v) {
   if (v === null || v === undefined) return '';
   if (v instanceof Date) return normalizarFechaISO(v);
@@ -329,7 +410,9 @@ function textoCelda(v) {
 
 /** Base AAV: Nro Factura, Piloto, Importe, Fecha de Pago. */
 export function parsearAav(entrada) {
-  const filas = filasPorEncabezado(aMatrices(entrada), ['Nro Factura', 'Piloto', 'Importe', 'Fecha de Pago'], [], ETIQUETAS_ARCHIVO.aav);
+  const lectura = leerFilasConRespaldo(entrada, ETIQUETAS_ARCHIVO.aav, ['Nro Factura', 'Piloto', 'Importe', 'Fecha de Pago'], []);
+  if (!lectura.original) return registrosGenericos(lectura.filas);
+  const filas = lectura.filas;
   const out = [];
   for (const f of filas) {
     const factura = normalizarNroFactura(col(f, 'Nro Factura'));
@@ -351,12 +434,14 @@ function esItem091(v) {
 
 /** CDA: solo filas con CAB/ITEM = 091; factura = PTO VTA + NUMERO (8 digitos). */
 export function parsearCda(entrada) {
-  const filas = filasPorEncabezado(
-    aMatrices(entrada),
+  const lectura = leerFilasConRespaldo(
+    entrada,
+    ETIQUETAS_ARCHIVO.cda,
     ['PTO VTA', 'NUMERO', 'FECHA', 'RAZON SOCIAL', 'CAB/ITEM'],
-    [['NETO C/DESC', 'TOTAL S/DESC']],
-    ETIQUETAS_ARCHIVO.cda
+    [['NETO C/DESC', 'TOTAL S/DESC']]
   );
+  if (!lectura.original) return registrosGenericos(lectura.filas); // formato simple: todas las filas valen
+  const filas = lectura.filas;
   const out = [];
   for (const f of filas) {
     if (!esItem091(col(f, 'CAB/ITEM'))) continue;
@@ -383,12 +468,14 @@ export function parsearCda(entrada) {
 
 /** WEB: NumeroFactura, FechaPago, ValorUnitario (o TotalFacturado), Apellido, Nombre. */
 export function parsearWeb(entrada) {
-  const filas = filasPorEncabezado(
-    aMatrices(entrada),
+  const lectura = leerFilasConRespaldo(
+    entrada,
+    ETIQUETAS_ARCHIVO.web,
     ['NumeroFactura', 'FechaPago', 'Apellido', 'Nombre'],
-    [['ValorUnitario', 'TotalFacturado']],
-    ETIQUETAS_ARCHIVO.web
+    [['ValorUnitario', 'TotalFacturado']]
   );
+  if (!lectura.original) return registrosGenericos(lectura.filas);
+  const filas = lectura.filas;
   const out = [];
   for (const f of filas) {
     const factura = normalizarNroFactura(col(f, 'NumeroFactura'));
