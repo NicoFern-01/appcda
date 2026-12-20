@@ -32,7 +32,7 @@
 - ~311 usos de `innerHTML` sin auditar (riesgo XSS si algún dato no pasa por `escapeHtml`).
 - CSP aún con `'unsafe-inline'` en `script-src` por los `onclick=""` inline (quitarlo exige migrar a `addEventListener`).
 - `firebase-tools` 16 para cerrar vulnerabilidades transitivas del CLI (solo herramienta de despliegue; no llega al navegador).
-- `public/padron_inicial.html` se publica en GitHub Pages: confirmar que puede ser público.
+- `public/padron_inicial.html` (datos reales de personas) se quitó de `public/` y del sitio; sigue en el historial de git: si el repo es público, evaluar limpiar historial.
 - `apis.google.com` está en la CSP sin uso aparente: evaluar quitarlo.
 - Error sin diagnosticar al descargar `tiposMovimiento`, `tiposSancion`, `ubicacionesInventario` (mensaje "No se pudo descargar ..." con objeto sin expandir).
 - Otros ya anotados: `esAdminAncla` sin `email_verified`; confirmar que `admin@controlcda.com` existe en Auth; cuentas huérfanas en Auth al borrar perfiles (desactivar en vez de borrar); que el admin cambie claves ajenas sin Blaze (diferido); purga de lápidas, adjuntos a Storage y migrar adjuntos embebidos requieren autorización.

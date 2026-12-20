@@ -3871,8 +3871,15 @@ input[type="file"]:hover {
 
 /* Tabla de resultados: encabezado fijo, scroll interno, sin texto cortado */
 .aav-tabla-scroll { max-height: 70vh; overflow: auto; }
-.aav-tabla { min-width: 860px; border-collapse: separate; border-spacing: 0; }
-.aav-tabla thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-secondary); white-space: nowrap; }
+.aav-tabla { min-width: 1040px; width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed !important; }
+.aav-tabla thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-secondary); white-space: normal; line-height: 1.25; vertical-align: bottom; }
+/* Columnas finas (justo lo que ocupa cada píldora); el resto del ancho es para el detalle. */
+.aav-tabla th, .aav-tabla td { padding-left: 0.7rem; padding-right: 0.7rem; }
+.aav-tabla th:nth-child(1), .aav-tabla td:nth-child(1) { width: 118px; }
+.aav-tabla th:nth-child(2), .aav-tabla td:nth-child(2) { width: 190px; }
+.aav-tabla th:nth-child(3), .aav-tabla td:nth-child(3) { width: 150px; }
+.aav-tabla th:nth-child(4), .aav-tabla td:nth-child(4) { width: 160px; }
+.aav-tabla th:nth-child(5), .aav-tabla td:nth-child(5) { width: 140px; }
 .aav-tabla tbody td { padding-top: 0.8rem; padding-bottom: 0.8rem; vertical-align: top; border-bottom: 1px solid var(--border-color); }
 .aav-tabla tbody tr:hover td { background: rgba(255, 255, 255, 0.04); }
 [data-theme=light] .aav-tabla tbody tr:hover td { background: rgba(0, 0, 0, 0.04); }
@@ -3888,7 +3895,7 @@ input[type="file"]:hover {
 [data-theme=light] .aav-estado-ok .aav-pildora { color: #166534; background: #dcfce7; border-color: #86efac; }
 [data-theme=light] .aav-estado-error .aav-pildora { color: #991b1b; background: #fee2e2; border-color: #fca5a5; }
 [data-theme=light] .aav-estado-na .aav-pildora { color: #4b5563; background: #e5e7eb; border-color: #d1d5db; }
-.aav-tabla td.aav-detalle { min-width: 280px; max-width: 520px; font-size: 0.85rem; line-height: 1.45; color: var(--text-primary); white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+.aav-tabla td.aav-detalle { min-width: 300px; font-size: 0.92rem; line-height: 1.45; color: var(--text-primary); white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 
 /* Historial: nombre editable y comentarios */
 .aav-nombre-linea { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }

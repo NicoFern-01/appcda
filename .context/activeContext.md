@@ -696,7 +696,7 @@ Commiteado y pusheado en `df84126` "pilotos: dashboard de la vista padre
 |---|---|---|
 | Parser 100% nativo | `app.js` | `extraerRegistrosPadron()` (recorre `table tr`, dedup por DNI con `Map`), `parsearFilaPadron()` (**celda 1 = Apellido, 2 = Nombre, 3 = DNI, 16 = Categoría**; exige ≥17 celdas, salta cabeceras con "tipo"/"auditor" y filas sin DNI o nombre; `toUpperCase()`; categoría vacía → `SIN CATEGORÍA`). Sin librerías: `FileReader` + `DOMParser`. |
 | Botones | `index.html` | `#piloto-btn-importar-inicial` (Cargar Padrón Inicial) y `#piloto-btn-importar` (Importar Padrón) + `#piloto-import-file` oculto (`accept=".html,.htm,.xls"`), dentro del form de pilotos. |
-| Padrón embebido | `public/padron_inicial.html` | Publicado por la CDA; `PADRON_INICIAL_URL = 'padron_inicial.html'` con `fetch(?v=Date.now())` como cache-busting. Vite lo copia a `dist/`. |
+| Padrón embebido | (retirado) | `public/padron_inicial.html` se eliminó el 20/12/2026 (datos reales); el código ya no lo referenciaba. |
 | Escritura por lotes | `app.js` | `importarPadronLotes()`: `invalidarCache('pilotos')` → una **única transacción** IndexedDB con `storeLocal.put()` por registro → y solo si hay sesión en la nube, `writeBatch` de a `PILOTOS_BATCH_MAX = 400` con `doc(db,'pilotos',dni)` + `set(...,{merge:true})` (upsert). `setTimeout(r,0)` entre lotes para no congelar el navegador. Devuelve `true` si subió a la nube. |
 | Feedback | `app.js` | `conFeedbackDeImportacion()` deshabilita ambos botones y muestra spinner + progreso `Subiendo i/N...`; captura errores con `mostrarToast`. |
 
