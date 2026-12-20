@@ -2,6 +2,12 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 20/12/2026 (k): ETAPA 8: consolidación (solo documentación)
+- Creado `.context/auditoria-resumen.md`: resumen de etapas 0-8, decisiones del usuario, pendientes abiertos, despliegue y tests.
+- `techContext.md`: Chart.js/Font Awesome con SRI, fila `DB_VERSION 22`, reglas con permisos por módulo/secretosGlobal/lápidas/meta.
+- `systemPatterns.md`: tamaños de app.js (~15.770) y db.js (~1.960), servicios nuevos, nota de `idParaOnclick` y innerHTML sin auditar.
+- Sin cambios de código, tests ni reglas. Etapa 7 sin registro propio en este archivo: a verificar.
+
 ## Sesión 20/12/2026 (i): FIX post-despliegue — lápiz de artículos (ids UUID) y categorías de inventario
 - **Causa**: un agente de la etapa 6 cambió ~51 `onclick="fn(${x.id})"` a `Number(x.id)`; con ids UUID da NaN → `DataError: not a valid key` (el lápiz no hacía nada). Los datos reales tienen artículos/tiposSancion con id UUID. Antes (`${x.id}` crudo) tampoco funcionaba con UUID (sintaxis inválida).
 - **app.js**: helpers `idParaOnclick(id)` (número si es entero, si no JSON escapado para HTML) e `idComoClave(v)`; reemplazados los 51 onclick; comparaciones de categoría de artículos por `String(...)` en vez de `Number(art.categoriaId)` (dashboard de inventario, listado, detalle, etc.); `categoriaId: idComoClave(catId)` al guardar.

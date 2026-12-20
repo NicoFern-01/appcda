@@ -153,6 +153,31 @@ test.describe('Rendiciones — filas eliminadas y doble guardado', () => {
   });
 });
 
+test.describe('Rendiciones — borrador sin importes negativos', () => {
+  test('(4) guardarRendicionBorrador rechaza importes negativos y guarda con 0 o positivos', async ({ page }) => {
+    await abrir(page);
+    await page.evaluate(PREPARAR_RENDICION);
+    const r = await page.evaluate(async () => {
+      let llamadas = 0;
+      window.ejecutarGuardadoRendicion = async () => { llamadas++; };
+
+      detallesActuales = [{ basico: -100, iva: 0 }];
+      await window.guardarRendicionBorrador();
+      const negativo = { llamadas, toasts: [...window.__toasts] };
+
+      window.__toasts = [];
+      llamadas = 0;
+      detallesActuales = [{ basico: 0, iva: 0 }, { basico: 100, iva: 21 }];
+      await window.guardarRendicionBorrador();
+      return { negativo, positivo: { llamadas, toasts: [...window.__toasts] } };
+    });
+    expect(r.negativo.llamadas).toBe(0);
+    expect(r.negativo.toasts.some(t => t.t === 'error' && t.m.includes('no pueden ser negativos'))).toBe(true);
+    expect(r.positivo.llamadas).toBe(1);
+    expect(r.positivo.toasts.length).toBe(0);
+  });
+});
+
 test.describe('Inventario — guardarMovimientoForm', () => {
   /** Stubs: consumo de 2 unidades de un artículo consumible; el guardado del movimiento es configurable. */
   const PREPARAR_MOVIMIENTO = () => {

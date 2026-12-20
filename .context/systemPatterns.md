@@ -5,8 +5,8 @@
 ```
 appcda/
 ├── index.html          # 21 vistas estáticas + login (20 implementadas; inscripciones en construcción) (markup dueño del DOM)
-├── app.js              # monolito legacy ~11.340 líneas: UI, vistas, menú, gráficos
-├── db.js               # legacy ~1.460 líneas: IndexedDB, hash, puentes Firebase
+├── app.js              # monolito legacy ~15.770 líneas: UI, vistas, menú, gráficos
+├── db.js               # legacy ~1.960 líneas: IndexedDB (DB_VERSION 22), hash, puentes Firebase
 ├── styles.css          # ~2.956 líneas, variables CSS, responsive
 ├── src/
 │   ├── main.js         # entrada ES: expone window.__CDA_MODULES__ (bridge)
@@ -15,7 +15,9 @@ appcda/
 │   │   └── store.js    # estado global ES (espejo solo-lectura de currentUser)
 │   ├── services/
 │   │   ├── authService.js          # login/logout, sesión, roles (~27 KB)
-│   │   ├── persistenceService.js   # IndexedDB + sync Firestore (~16 KB)
+│   │   ├── persistenceService.js   # IndexedDB + sync Firestore (incremental por meta/cambios, lápidas, fusión de pilotos, timeouts de nube)
+│   │   ├── controlAavService.js    # Función Control AAV (funciones puras)
+│   │   ├── designacionesPersonalService.js
 │   │   ├── userDirectoryService.js # directorio de usuarios (~20 KB)
 │   │   ├── viewManager.js          # menú + navegación + control de acceso
 │   │   ├── firebaseConfig.js       # config desde .env
@@ -69,8 +71,10 @@ appcda/
    `db.js` degrada controlado devolviendo `[]`/`null` si el puente no existe.
 
 8. **Seguridad por escapado**
-   Todo dato de usuario en `innerHTML` pasa por `escapeHtml()`; toast y modales
-   propios en vez de `alert/confirm`. Hash de password `sha256$salt$hash`.
+   Los datos de usuario en `innerHTML` deben pasar por `escapeHtml()` (~311 usos de innerHTML
+   sin auditar, ver auditoria-resumen.md); ids en `onclick` con `idParaOnclick(id)` (nunca
+   `Number(id)`: hay ids UUID); toast y modales propios en vez de `alert/confirm`.
+   Hash de password `sha256$salt$hash`.
 
 9. **Capas de modales y menú (styles.css)**
     Todos los modales son `.modal-overlay` (`z-index: 1000`). Los que deben quedar

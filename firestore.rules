@@ -192,6 +192,15 @@ service cloud.firestore {
           || permiso('entregas-inventario', a) || permiso('categorias-inventario', a)
           || permiso('inventario', a);
     }
+    // ELIMINAR en inventario: cada coleccion se borra solo con el modulo que la gestiona
+    // (antes cualquier modulo del grupo, p. ej. movimientos.eliminar, podia borrar articulos).
+    // El modulo 'inventario' (acceso global) se conserva como alternativa.
+    function gElimLegado()      { return permiso('inventario', 'eliminar'); }
+    function gElimArticulo()    { return permiso('articulos', 'eliminar') || permiso('inventario', 'eliminar'); }
+    // Hijos del articulo (talles por articulo, imagenes): al editar o borrar el articulo, o al borrar un talle.
+    function gElimArtHijos()    { return permiso('articulos', 'eliminar') || permiso('articulos', 'editar') || permiso('categorias-inventario', 'eliminar') || permiso('inventario', 'eliminar'); }
+    function gElimCatInv()      { return permiso('categorias-inventario', 'eliminar') || permiso('inventario', 'eliminar'); }
+    function gElimUbicaciones() { return permiso('articulos', 'eliminar') || permiso('movimientos-inventario', 'eliminar') || permiso('inventario', 'eliminar'); }
     function gMovimientos(a)  { return permiso('movimientos-inventario', a) || permiso('entregas-inventario', a); }
     function gEntregas(a)     { return permiso('entregas-inventario', a); }
     function gTiposMov(a)     { return permiso('movimientos-inventario', a); }
@@ -290,7 +299,7 @@ service cloud.firestore {
       allow read:   if puedeLeerOperativo();
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimLegado();
     }
 
     // ---------- resto de colecciones de datos (lectura por comodin, mas abajo) ----------
@@ -399,37 +408,37 @@ service cloud.firestore {
     match /categoriasInventario/{docId} {
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimCatInv();
     }
     match /subcategoriasInventario/{docId} {
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimCatInv();
     }
     match /talles/{docId} {
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimCatInv();
     }
     match /articulos/{docId} {
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimArticulo();
     }
     match /articuloTalles/{docId} {
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimArtHijos();
     }
     match /imagenesArticulo/{docId} {
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimArtHijos();
     }
     match /ubicacionesInventario/{docId} {
       allow create: if puedeEscribirDatos() && gInventario('crear');
       allow update: if puedeEscribirDatos() && (gInventario('editar') || gInventario('crear') || gInventario('eliminar'));
-      allow delete: if puedeEscribirDatos() && gInventario('eliminar');
+      allow delete: if puedeEscribirDatos() && gElimUbicaciones();
     }
     match /movimientosInventario/{docId} {
       allow create: if puedeEscribirDatos() && gMovimientos('crear');

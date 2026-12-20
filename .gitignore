@@ -31,3 +31,9 @@ playwright/.cache/
 *.log
 .tmp/
 coverage/
+# ---- Restos temporales / configuracion local del asistente ----
+temp_*.txt
+*.bak
+*.orig
+.claude/settings.local.json
+.claude/scheduled_tasks.lock

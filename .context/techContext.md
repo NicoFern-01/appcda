@@ -7,14 +7,15 @@
 | Runtime | Node.js (scripts npm; ESM `"type": "module"`) |
 | Bundler/dev server | Vite ^6.3.5 (`vite-plugin-static-copy` ^4.1.1) |
 | Frontend | Vanilla JS (sin framework), HTML estático + CSS puro |
-| Gráficos | Chart.js (CDN) |
-| Iconos | Font Awesome (CDN) |
+| Gráficos | Chart.js 4.6.3 (CDN, con SRI) |
+| Iconos | Font Awesome (CDN, con SRI) |
 | Tipografía | Outfit / Inter (fuentes locales/CDN) |
 | Backend | Firebase: Firestore + Firebase Auth (proyecto `controlcda-e5f97`) |
 | Almacenamiento local | IndexedDB (db.js / persistenceService.js) |
 | Tests | Playwright ^1.63.0 (`@playwright/test`) |
 | Deploy | GitHub Pages vía `gh-pages` (`npm run deploy`, build a `dist/`) |
-| Reglas | `firestore.rules` desplegables con `firebase-tools` ^15.31.0 (`npm run deploy:rules`) |
+| Reglas | `firestore.rules` desplegables con `firebase-tools` ^15.31.0 (`npm run deploy:rules`); permisos por módulo (`permiso(modulo, accion)`), `secretosGlobal`, lápidas `borrados`, aviso `meta/cambios` |
+| IndexedDB | `DB_VERSION` 22 (db.js) |
 
 **No hay**: React/Vue, TypeScript, ESLint/Prettier configurado, Vitest/Jest,
 ni CSS framework.

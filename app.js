@@ -8989,6 +8989,14 @@ function validarRendicion() {
         if (!d.tipoComprobante) { mostrarToast(`Fila ${i+1}: Debe seleccionar un tipo de comprobante.`, 'error'); return false; }
         if (!d.conceptoId) { mostrarToast(`Fila ${i+1}: Debe seleccionar un concepto.`, 'error'); return false; }
         if (!d.fecha) { mostrarToast(`Fila ${i+1}: Debe ingresar una fecha de comprobante.`, 'error'); return false; }
+    }
+    return validarImportesRendicionNoNegativos();
+}
+
+// Los importes de una rendición nunca pueden ser negativos (ni en borrador ni al guardar completa).
+function validarImportesRendicionNoNegativos() {
+    for (let i = 0; i < detallesActuales.length; i++) {
+        const d = detallesActuales[i];
         if (Number(d.basico) < 0 || Number(d.iva) < 0 || Number(d.impuestosInternos) < 0 ||
             Number(d.percepcionIIBB) < 0 || Number(d.percepcionIVA) < 0 || Number(d.otrosImpuestos) < 0) {
             mostrarToast(`Fila ${i+1}: Los importes no pueden ser negativos.`, 'error'); return false;
@@ -9007,6 +9015,7 @@ async function guardarRendicion() {
 async function guardarRendicionBorrador() {
     const id = document.getElementById('rendicion-id').value;
     if (!puedeEditar(id ? 'editar' : 'crear')) return;
+    if (!validarImportesRendicionNoNegativos()) return;
     await ejecutarGuardadoRendicion('borrador', true);
 }
 
