@@ -28,6 +28,7 @@ import viewManager from './services/viewManager.js';
 import { views } from './views/index.js';
 import designacionesPersonalService from './services/designacionesPersonalService.js';
 import * as controlAavService from './services/controlAavService.js';
+import * as generadorCompetenciasService from './services/generadorCompetenciasService.js';
 import * as inactividadService from './services/inactividadService.js';
 import { initMenuMovil } from './services/menuMovil.js';
 
@@ -53,6 +54,7 @@ if (typeof window !== 'undefined') {
     usuarios: userDirectoryService,
     designacionesPersonal: designacionesPersonalService,
     controlAav: controlAavService,
+    generadorCompetencias: generadorCompetenciasService,
     inactividad: inactividadService,
     // Lista de cuentas administradoras ancla. app.js la usa para la purga de
     // perfiles (siempre debe conservar al admin ancla).

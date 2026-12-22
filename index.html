@@ -342,6 +342,8 @@
                         <button id="btn-toggle-calendario" class="btn btn-secondary" onclick="toggleCalendarioView()"><i class="fa-solid fa-list"></i> Ver lista</button>
                         <button id="btn-toggle-filtros" class="btn btn-secondary" onclick="toggleCalendarioFilters()" title="Mostrar/ocultar filtros"><i class="fa-solid fa-filter"></i> Filtros</button>
                         <button class="btn editor-only" data-permission-actions="crear" onclick="openModalCompetencia()"><i class="fa-solid fa-plus"></i> Agregar Carrera</button>
+                        <button id="btn-archivar-competencias" class="btn btn-secondary" style="display:none;" onclick="archivarAnoCompetencias()"><i class="fa-solid fa-box-archive"></i> Archivar año</button>
+                        <button id="btn-generar-competencias" class="btn btn-secondary" style="display:none;" onclick="abrirGeneradorCompetencias()"><i class="fa-solid fa-wand-magic-sparkles"></i> Generar desde calendario</button>
                     </div>
                 </header>
 
@@ -1933,6 +1935,34 @@
                     <button type="submit" class="btn">Guardar Competencia</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- MODAL: GENERAR COMPETENCIAS DESDE EL CALENDARIO (solo admin) -->
+    <div id="modal-generar-competencias" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="gen-comp-titulo">
+        <div class="modal modal-lg">
+            <div class="modal-header">
+                <h2 class="modal-title" id="gen-comp-titulo">Generar tarjetas desde el calendario</h2>
+                <button type="button" class="modal-close" aria-label="Cerrar" onclick="closeModal('modal-generar-competencias')">&times;</button>
+            </div>
+            <div class="gen-comp-controles">
+                <div class="form-group">
+                    <label for="gen-comp-anio">Año</label>
+                    <input type="number" id="gen-comp-anio" min="2000" max="2100" step="1">
+                </div>
+                <div class="form-group">
+                    <label for="gen-comp-mes">Mes</label>
+                    <select id="gen-comp-mes"></select>
+                </div>
+                <button type="button" id="gen-comp-cargar" class="btn" onclick="generadorCargar(false)">Cargar calendario</button>
+                <button type="button" id="gen-comp-recargar" class="btn btn-secondary" onclick="generadorCargar(true)">Recargar calendario</button>
+            </div>
+            <p id="gen-comp-estado" class="gen-comp-estado" role="status" aria-live="polite"></p>
+            <div id="gen-comp-lista"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('modal-generar-competencias')">Cerrar</button>
+                <button type="button" id="gen-comp-crear" class="btn" disabled onclick="generadorCrear()">Crear 0 tarjetas</button>
+            </div>
         </div>
     </div>
 

@@ -2,6 +2,23 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 22/12/2026 (c): Generador de tarjetas desde el calendario (sin ejecutar tests)
+- Nuevo `src/services/generadorCompetenciasService.js` (funciones puras; expuesto en `__CDA_MODULES__.generadorCompetencias` vía `src/main.js`): `fechasDeFinDeSemana` (viernes=domingo-2, UTC, cruce de mes, advertencia si no es domingo), `agruparEventos` (domingo+lugar normalizado => 1 tarjeta; 'A confirmar' => 1 por categoría), `resolverCircuito` (nombre/ubicación, exacta o contiene >=4 car.; exactas tienen prioridad; solo con 1 candidato), `resolverCategoria`, `detectarExistentes` (clave o fechaInicio+circuito), `proponerCompletados`, `planificar`, `validarPropuesta`, `construirCompetencia`, `aplicarCompletado`.
+- `app.js`: bloque "GENERADOR DE TARJETAS" antes de `eliminarCompetencia` (`abrirGeneradorCompetencias`, `generadorCargar`, `generadorCrear`, `guardarCompetenciaVerificada`); botón admin `#btn-generar-competencias` y modal `#modal-generar-competencias` (index.html); CSS `.gen-comp-*` (styles.css). Campo opcional `origenCalendario {clave, anio, mes, domingo, lugar, pendiente, generadaEn}` en la competencia. Tarjeta/lista/ver muestran "A confirmar" y marca "Lugar a confirmar"/"Generada desde calendario". `editarCompetencia`/`guardarCompetenciaForm`: circuito vacío permitido solo si `origenCalendario.pendiente`; al elegir circuito => pendiente=false; el form ahora conserva `origenCalendario`.
+- Reglas/schemaValidator: sin validación de campos de competencias, no hizo falta tocar nada. Costo Firebase: 1 escritura por tarjeta creada/completada; 0 lecturas de nube (compara con getTodos local; la URL se lee con `cargarConfiguracionGlobal`, 1 lectura de nube solo si el calendario no estaba cargado y hay sesión Firebase). El fetch del CSV es a Google.
+- Test nuevo `tests/competencias-generador.spec.js` (a-j), NO ejecutado.
+- Pendiente: correr la suite; cargar los circuitos reales (sin circuito que coincida se elige a mano); el CSV real no trae año (se pide en el modal).
+
+## Sesión 22/12/2026 (b): Permiso «editar archivadas» (sin ejecutar tests)
+- `src/utils/permisosUtil.js`: función `archivadas` en módulo `competencias` (y en ACCIONES_VALIDAS); preset de editor = true; `normalizarPermisos`: rol editor con módulo competencias guardado y clave ausente => true (`archivadas:false` explícito se respeta).
+- `app.js`: etiqueta «editar archivadas» en la grilla de usuarios (`ETIQUETAS_FUNCION_PERMISO`); `recolectarPermisosDelModal` guarda `archivadas:false` explícito si se destilda (si no, normalizarPermisos lo repondría a los editores). Helpers `competenciaEstaArchivada`, `puedeEditarArchivada`; botones editar/eliminar ocultos en listado (tarjetas y lista) y bloqueo con toast en `editarCompetencia`, `eliminarCompetencia`, `guardarCompetenciaForm` (incluye alta con fecha en año archivado).
+- Test nuevo `tests/competencias-archivadas-permiso.spec.js`, NO ejecutado. Sin costo Firebase extra (lecturas locales; sin escrituras nuevas).
+- Pendiente: correr la suite; edición en línea de total/monto a facturar (`editarTotalCompetenciaInplace`, `editarMontoFacturarInplace`) en archivadas NO se bloqueó; rules-test no valida la clave.
+
+## Sesión 22/12/2026: Competencias — archivo por año (sin ejecutar tests)
+- `app.js`: bug `const inicio` -> `let` en `listarCompetencias`. Nuevo `archivoCompetencias`, `cargarArchivoCompetencias` (lectura local de configuracionGlobal id 2), `esAnoArchivado`, `actualizarBotonArchivoCompetencias`, `archivarAnoCompetencias` (admin, confirma, 1 escritura verificada). Con filtro Año "Todos" se ocultan años archivados (año < actual automáticamente, salvo desarchivados) y se avisa en `#calendario-resumen-filtros`. Select de año marca "(archivado)".
+- `index.html`: botón `#btn-archivar-competencias`. Test nuevo `tests/competencias-archivo.spec.js` (a-f), NO ejecutado aún. Costo Firebase: 1 escritura por archivar/desarchivar, 0 lecturas extra.
+
 ## Sesión 21/12/2026 (s): Control AAV — comentario se guarda al salir del campo
 - Causa probable: el comentario solo se guardaba con el botón "Guardar comentario"; si se salía sin apretarlo se perdía (el guardado local/nube funciona: lo prueba test (j)). Ahora `app.js` (`crearFilaComentarioAav`) también guarda en el evento `change` del textarea (solo si cambió; clic y change comparten una única escritura en curso). Costo Firebase: 1 escritura por cambio real, sin escrituras extra.
 - Test nuevo (j2) en tests/control-aav.spec.js; spec control-aav completo: 23 ok. Sin commit/deploy aún (pendiente OK del usuario).

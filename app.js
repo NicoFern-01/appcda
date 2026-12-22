@@ -1234,8 +1234,132 @@ function actualizarCodigoCompetenciaPorCategoria() {
 
 // ==================== COMPETENCIAS (CALENDARIO) ====================
 
+// ---- Archivo de competencias por año ----
+// Doc fijo id 2 en 'configuracionGlobal': { id: 2, anosArchivados: [], anosDesarchivados: [] }.
+// Regla efectiva: un año está archivado si figura en anosArchivados, o si es anterior
+// al año calendario actual y no fue desarchivado a mano (sin escrituras al cambiar el año).
+let archivoCompetencias = { anosArchivados: [], anosDesarchivados: [] };
+
+function normalizarListaAnos(lista) {
+    return Array.from(new Set((Array.isArray(lista) ? lista : [])
+        .map(Number).filter(n => Number.isInteger(n)))).sort((a, b) => a - b);
+}
+
+async function cargarArchivoCompetencias() {
+    try {
+        const docs = await getTodos('configuracionGlobal');
+        const doc = (docs || []).find(d => Number(d.id) === 2);
+        archivoCompetencias = {
+            anosArchivados: normalizarListaAnos(doc && doc.anosArchivados),
+            anosDesarchivados: normalizarListaAnos(doc && doc.anosDesarchivados)
+        };
+    } catch (err) {
+        console.warn('[competencias] no se pudo leer el archivo por año:', err?.message || err);
+    }
+}
+
+function esAnoArchivado(anio) {
+    const y = Number(anio);
+    if (!Number.isInteger(y)) return false;
+    if (archivoCompetencias.anosArchivados.includes(y)) return true;
+    return y < new Date().getFullYear() && !archivoCompetencias.anosDesarchivados.includes(y);
+}
+
+function actualizarBotonArchivoCompetencias() {
+    const btn = document.getElementById('btn-archivar-competencias');
+    if (!btn) return;
+    if (!esAdmin()) { btn.style.display = 'none'; return; }
+    btn.style.display = '';
+    const sel = document.getElementById('calendario-filtro-ano');
+    const val = sel ? sel.value : 'todos';
+    const etiqueta = val && val !== 'todos'
+        ? (esAnoArchivado(val) ? 'Desarchivar ' : 'Archivar ') + val
+        : 'Archivar año';
+    btn.innerHTML = '<i class="fa-solid fa-box-archive"></i> ';
+    btn.appendChild(document.createTextNode(etiqueta));
+}
+
+async function archivarAnoCompetencias() {
+    if (!esAdmin()) return;
+    const sel = document.getElementById('calendario-filtro-ano');
+    const val = sel ? sel.value : 'todos';
+    const anio = Number(val);
+    if (!val || val === 'todos' || !Number.isInteger(anio)) {
+        mostrarToast('Elegí un año en el filtro para archivarlo o desarchivarlo.', 'info');
+        return;
+    }
+    const archivar = !esAnoArchivado(anio);
+    const confirmado = await mostrarConfirmacion(
+        archivar ? 'Archivar año' : 'Desarchivar año',
+        archivar
+            ? `¿Archivar las competencias de ${anio}? Quedarán ocultas salvo que elijas ese año en el filtro.`
+            : `¿Desarchivar ${anio}? Sus competencias volverán a verse con el filtro Año en "Todos".`
+    );
+    if (!confirmado) return;
+
+    await cargarArchivoCompetencias();
+    let archivados = archivoCompetencias.anosArchivados.slice();
+    let desarchivados = archivoCompetencias.anosDesarchivados.slice();
+    if (archivar) {
+        if (!archivados.includes(anio)) archivados.push(anio);
+        desarchivados = desarchivados.filter(a => a !== anio);
+    } else {
+        archivados = archivados.filter(a => a !== anio);
+        if (anio < new Date().getFullYear() && !desarchivados.includes(anio)) desarchivados.push(anio);
+    }
+    archivados = normalizarListaAnos(archivados);
+    desarchivados = normalizarListaAnos(desarchivados);
+    const igual = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+    if (igual(archivados, archivoCompetencias.anosArchivados) && igual(desarchivados, archivoCompetencias.anosDesarchivados)) {
+        mostrarToast('El año ya estaba en ese estado.', 'info');
+        return;
+    }
+
+    const nuevoDoc = { id: 2, anosArchivados: archivados, anosDesarchivados: desarchivados };
+    let ok = false;
+    try {
+        const resp = await conCorteDeSeguridad(guardar('configuracionGlobal', nuevoDoc), 1500, '__corte__');
+        ok = !!resp && resp !== '__corte__';
+        if (!ok) {
+            const docs = await getTodos('configuracionGlobal');
+            const guardado = (docs || []).find(d => Number(d.id) === 2);
+            ok = !!guardado &&
+                igual(normalizarListaAnos(guardado.anosArchivados), archivados) &&
+                igual(normalizarListaAnos(guardado.anosDesarchivados), desarchivados);
+        }
+    } catch (err) {
+        console.warn('[competencias] no se pudo guardar el archivo por año:', err?.message || err);
+    }
+    if (!ok) { mostrarToast('No se pudo guardar el cambio de archivo.', 'error'); return; }
+    archivoCompetencias = { anosArchivados: archivados, anosDesarchivados: desarchivados };
+    mostrarToast(archivar ? `Año ${anio} archivado.` : `Año ${anio} desarchivado.`);
+    await listarCompetencias();
+}
+window.archivarAnoCompetencias = archivarAnoCompetencias;
+window.esAnoArchivado = esAnoArchivado;
+
+// Una competencia está archivada si el año de su fecha de inicio está archivado
+// (fecha inválida o ausente => no archivada).
+function competenciaEstaArchivada(c) {
+    if (!c || !c.fechaInicio) return false;
+    const d = new Date(c.fechaInicio);
+    if (Number.isNaN(d.getTime())) return false;
+    return esAnoArchivado(d.getFullYear());
+}
+
+function puedeEditarArchivada() {
+    return verificarPermiso(currentUser, 'competencias', 'archivadas');
+}
+
+const MSJ_COMPETENCIA_ARCHIVADA = 'Esta competencia pertenece a un año archivado. Necesitás el permiso «editar archivadas».';
+window.competenciaEstaArchivada = competenciaEstaArchivada;
+window.puedeEditarArchivada = puedeEditarArchivada;
+
 async function listarCompetencias() {
+    await cargarArchivoCompetencias();
     await actualizarSelectoresFormularios();
+    actualizarBotonArchivoCompetencias();
+    actualizarBotonGeneradorCompetencias();
         const [competencias, circuitos, categorias, gastos, rendiciones, detalleGastos] = await Promise.all([
             getTodos('competencias'),
             getTodos('circuitos'),
@@ -1263,11 +1387,12 @@ async function listarCompetencias() {
     const filtroMes = filtroMesEl ? filtroMesEl.value : 'todos';
     const filtroAno = filtroAnoEl ? filtroAnoEl.value : 'todos';
 
+    let archivadasOcultas = 0;
     let competenciasFiltradas = competencias.filter(comp => {
         if (filtroCat && filtroCat !== 'todos') {
             if (!comp.categoriasIds || !comp.categoriasIds.map(x => Number(x)).includes(Number(filtroCat))) return false;
         }
-        const inicio = comp.fechaInicio ? new Date(comp.fechaInicio) : null;
+        let inicio = comp.fechaInicio ? new Date(comp.fechaInicio) : null;
         if (inicio && Number.isNaN(inicio.getTime())) inicio = null;
 
         // Filtro de mes: se compara contra el mes de INICIO de la competencia.
@@ -1281,6 +1406,10 @@ async function listarCompetencias() {
         if (filtroAno && filtroAno !== 'todos') {
             if (!inicio) return false;
             if (Number(filtroAno) !== inicio.getFullYear()) return false;
+        } else if (inicio && esAnoArchivado(inicio.getFullYear())) {
+            // Con el filtro Año en "Todos" se ocultan los años archivados.
+            archivadasOcultas++;
+            return false;
         }
         return true;
     });
@@ -1293,10 +1422,16 @@ async function listarCompetencias() {
                      (filtroAno && filtroAno !== 'todos');
     const resumenFiltros = document.getElementById('calendario-resumen-filtros');
     if (resumenFiltros) {
+        const avisoArchivo = archivadasOcultas > 0
+            ? `<div><i class="fa-solid fa-box-archive"></i> ${archivadasOcultas} ${archivadasOcultas === 1 ? 'competencia archivada oculta' : 'competencias archivadas ocultas'}. Elegí el año en el filtro para verlas.</div>`
+            : '';
         if (hayFiltro) {
             resumenFiltros.style.display = '';
             resumenFiltros.innerHTML =
-                `<i class="fa-solid fa-filter"></i> Mostrando ${competenciasFiltradas.length} de ${competencias.length} competencias`;
+                `<i class="fa-solid fa-filter"></i> Mostrando ${competenciasFiltradas.length} de ${competencias.length} competencias` + avisoArchivo;
+        } else if (avisoArchivo) {
+            resumenFiltros.style.display = '';
+            resumenFiltros.innerHTML = avisoArchivo;
         } else {
             resumenFiltros.style.display = 'none';
             resumenFiltros.innerHTML = '';
@@ -1304,8 +1439,8 @@ async function listarCompetencias() {
     }
 
     if (competenciasFiltradas.length === 0) {
-        listContainer.innerHTML = hayFiltro
-            ? '<p style="color:var(--text-secondary);grid-column:1/-1;text-align:center;">' +
+        listContainer.innerHTML = (hayFiltro || archivadasOcultas > 0)
+            ?'<p style="color:var(--text-secondary);grid-column:1/-1;text-align:center;">' +
               'No hay competencias que coincidan con los filtros seleccionados.</p>'
             : '<p style="color:var(--text-secondary);grid-column:1/-1;text-align:center;">No hay competencias registradas.</p>';
         updateCalendarioToggleButton();
@@ -1321,12 +1456,15 @@ async function listarCompetencias() {
             const li = document.createElement('li');
             li.className = 'competition-list-item';
             const codigoHtml = esAdmin() ? escapeHtml(comp.codigo) : `<span class="blur-readonly" style="display:inline-block;font-family:monospace;font-size:0.85rem;">${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</span>`;
-            const puedeEditarComp = puedeEditar('editar') || puedeEditar('eliminar');
+            const bloqueadaArch = competenciaEstaArchivada(comp) && !puedeEditarArchivada();
+            const puedeEditarFila = puedeEditar('editar') && !bloqueadaArch;
+            const puedeEliminarFila = puedeEditar('eliminar') && !bloqueadaArch;
+            const puedeEditarComp = puedeEditarFila || puedeEliminarFila;
             const accionesHtml = puedeEditarComp ? `
                 <div class="list-actions">
                     <button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver"><i class="fa-solid fa-eye"></i></button>
-                    ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-                    ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+                    ${puedeEditarFila ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+                    ${puedeEliminarFila ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </div>
             ` : `
                 <div class="list-actions">
@@ -1337,7 +1475,7 @@ async function listarCompetencias() {
                 <div style="flex:1;min-width:200px;">
                     <button class="link-like" onclick="editarCompetencia(${idParaOnclick(comp.id)})">${escapeHtml(comp.nombre)}</button>${docBtn}
                     <div class="meta"><i class="fa-solid fa-hashtag"></i> ${codigoHtml}</div>
-                    <div class="meta">${fechaSegura(comp.fechaInicio)} - ${fechaSegura(comp.fechaFin)}</div>
+                    <div class="meta">${fechaSegura(comp.fechaInicio)} - ${fechaSegura(comp.fechaFin)}${comp.origenCalendario ? (comp.origenCalendario.pendiente ? ' · <em>Lugar a confirmar</em>' : ' · <em>Generada desde calendario</em>') : ''}</div>
                 </div>
                 ${accionesHtml}
             </div>`;
@@ -1351,7 +1489,11 @@ async function listarCompetencias() {
     for (const comp of competenciasFiltradas) {
         const totalPersonal = await obtenerTotalPersonalCompetencia(comp.id);
         const circ = circuitos.find(c => c.id === Number(comp.circuitoId));
-        const circNombre = circ ? `${circ.nombre} (${circ.ubicacion})` : 'Circuito Desconocido';
+        const origenPendiente = !!(comp.origenCalendario && comp.origenCalendario.pendiente);
+        const circNombre = circ ? `${circ.nombre} (${circ.ubicacion})` : (origenPendiente ? 'A confirmar' : 'Circuito Desconocido');
+        const marcaOrigen = comp.origenCalendario
+            ? `<span class="tag" title="Tarjeta creada con el generador desde el calendario">${origenPendiente ? 'Lugar a confirmar' : 'Generada desde calendario'}</span>`
+            : '';
         const catNombres = comp.categoriasIds.map(id => {
             const cat = categorias.find(c => c.id === Number(id));
             return cat ? cat.nombre : '';
@@ -1381,16 +1523,16 @@ async function listarCompetencias() {
         }, 0);
         const montoFacturarComp = montoFacturarSinples + montoFacturarDetallado;
 
-        const puedeEditarComp = puedeEditar('editar') || puedeEditar('eliminar');
+        const bloqueadaArch = competenciaEstaArchivada(comp) && !puedeEditarArchivada();
         const viewBtn = `<button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>`;
         const editActions = `
-            ${puedeEditar('editar') ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-            ${puedeEditar('eliminar') ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+            ${puedeEditar('editar') && !bloqueadaArch ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+            ${puedeEditar('eliminar') && !bloqueadaArch ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
         `;
         const editorActions = viewBtn + editActions;
 
-        const puedeEditarTotal = puedeEditar('editar');
-        const puedeEditarMontoFacturar = puedeEditar('editar');
+        const puedeEditarTotal = puedeEditar('editar') && !bloqueadaArch;
+        const puedeEditarMontoFacturar = puedeEditar('editar') && !bloqueadaArch;
 
         const docUrlSegura = urlSegura(comp.documentosUrl);
         const docLink = docUrlSegura ? `
@@ -1438,7 +1580,7 @@ async function listarCompetencias() {
             <div class="data-card-meta"><i class="fa-solid fa-calendar-day"></i> <span>${fechaSegura(comp.fechaInicio)} al ${fechaSegura(comp.fechaFin)}</span></div>
             <div class="data-card-meta"><i class="fa-solid fa-user-tie"></i> <span>Personal por Competencia: <strong style="color:var(--accent);">${formatearMoneda(totalPersonal)}</strong></span></div>
             <div class="data-card-meta" style="color:var(--accent);">${montoFacturarHtml}</div>
-            <div class="data-card-tags">${catNombres.map(n => `<span class="tag">${escapeHtml(n)}</span>`).join('')}</div>
+            <div class="data-card-tags">${catNombres.map(n => `<span class="tag">${escapeHtml(n)}</span>`).join('')}${marcaOrigen}</div>
             <div class="data-card-actions">
                 ${docLink}
                 ${editorActions}
@@ -1457,7 +1599,8 @@ async function verCompetencia(id) {
         getTodos('gastos'), getTodos('rendiciones'), getTodos('detalleGastos')
     ]);
     const circ = circuitos.find(c => c.id === Number(comp.circuitoId));
-    const circNombre = circ ? `${circ.nombre} (${circ.ubicacion})` : 'Desconocido';
+    const circNombre = circ ? `${circ.nombre} (${circ.ubicacion})`
+        : (comp.origenCalendario && comp.origenCalendario.pendiente ? 'A confirmar' : 'Desconocido');
     const catNombres = comp.categoriasIds.map(id => {
         const cat = categorias.find(c => c.id === Number(id));
         return cat ? cat.nombre : '';
@@ -1608,6 +1751,7 @@ async function openModalCompetencia() {
     await actualizarSelectoresFormularios();
     document.getElementById('form-competencia').reset();
     document.getElementById('competencia-id').value = '';
+    document.getElementById('competencia-circuito').required = true;
     const codigoInput = document.getElementById('competencia-codigo');
     const adminCodigoInput = document.getElementById('competencia-codigo-admin');
     codigoInput.value = '';
@@ -1627,12 +1771,20 @@ async function editarCompetencia(id) {
     if (!puedeEditar('editar')) return;
     const comp = await obtenerPorId('competencias', id);
     if (!comp) return;
+    await cargarArchivoCompetencias();
+    if (competenciaEstaArchivada(comp) && !puedeEditarArchivada()) {
+        mostrarToast(MSJ_COMPETENCIA_ARCHIVADA, 'error');
+        return;
+    }
     // Cargar los selectores con las listas más recientes de categorías activas y staff activo
     await actualizarSelectoresFormularios();
 
     document.getElementById('competencia-id').value = comp.id;
     document.getElementById('competencia-nombre').value = comp.nombre;
-    document.getElementById('competencia-circuito').value = comp.circuitoId;
+    const selCircuitoEdit = document.getElementById('competencia-circuito');
+    selCircuitoEdit.value = comp.circuitoId ?? '';
+    // Solo una tarjeta con lugar "A confirmar" (generada desde el calendario) puede quedar sin autódromo.
+    selCircuitoEdit.required = !(comp.origenCalendario && comp.origenCalendario.pendiente);
     document.getElementById('competencia-inicio').value = comp.fechaInicio;
     document.getElementById('competencia-fin').value = comp.fechaFin;
     document.getElementById('competencia-documentos').value = comp.documentosUrl || '';
@@ -1666,6 +1818,18 @@ async function guardarCompetenciaForm(e) {
     const categoriasIds = Array.from(categoriasCheckboxes).map(cb => Number(cb.value));
     if (categoriasIds.length === 0) { mostrarToast('Seleccioná al menos una categoría.', 'error'); return; }
 
+    // Años archivados: la competencia existente o la fecha nueva no pueden caer en un
+    // año archivado sin el permiso «editar archivadas».
+    await cargarArchivoCompetencias();
+    if (!puedeEditarArchivada()) {
+        const previa = id ? await obtenerPorId('competencias', Number(id)) : null;
+        if (competenciaEstaArchivada(previa) ||
+            competenciaEstaArchivada({ fechaInicio: document.getElementById('competencia-inicio').value })) {
+            mostrarToast(MSJ_COMPETENCIA_ARCHIVADA, 'error');
+            return;
+        }
+    }
+
     const staffCheckboxes = document.querySelectorAll('#competencia-staff-checkboxes input:checked');
     const staffIds = Array.from(staffCheckboxes).map(cb => Number(cb.value));
 
@@ -1683,9 +1847,18 @@ async function guardarCompetenciaForm(e) {
     const gastoTotalManual = competenciaOriginal.gastoTotal;
     const montoFacturarManual = competenciaOriginal.montoFacturarManual;
 
+    // Circuito vacío: solo se permite en una tarjeta generada desde el calendario con lugar "A confirmar".
+    const circuitoElegido = document.getElementById('competencia-circuito').value;
+    const origenPrevio = competenciaOriginal.origenCalendario || null;
+    const pendientePrevio = !!(origenPrevio && origenPrevio.pendiente);
+    if (circuitoElegido === '' && !pendientePrevio) {
+        mostrarToast('Seleccioná un autódromo.', 'error');
+        return;
+    }
+
     const competencia = {
         nombre: document.getElementById('competencia-nombre').value,
-        circuitoId: Number(document.getElementById('competencia-circuito').value),
+        circuitoId: circuitoElegido === '' ? null : Number(circuitoElegido),
         fechaInicio: document.getElementById('competencia-inicio').value,
         fechaFin: document.getElementById('competencia-fin').value,
         categoriasIds,
@@ -1696,6 +1869,10 @@ async function guardarCompetenciaForm(e) {
         montoFacturarManual: montoFacturarManual
     };
     if (id) competencia.id = Number(id);
+    // Se conserva el origen del calendario; al elegir autódromo, el lugar deja de estar pendiente.
+    if (origenPrevio) {
+        competencia.origenCalendario = { ...origenPrevio, pendiente: circuitoElegido === '' ? pendientePrevio : false };
+    }
 
     const savedId = await guardar('competencias', competencia);
     competencia.id = Number(savedId);
@@ -1705,9 +1882,372 @@ async function guardarCompetenciaForm(e) {
     listarCompetencias();
 }
 
+// ==================== GENERADOR DE TARJETAS DESDE EL CALENDARIO ====================
+// Solo admin. Lee el CSV del calendario (fetch a Google, no cuenta contra Firebase), arma una
+// vista previa con la lógica pura de src/services/generadorCompetenciasService.js y crea solo
+// lo que el admin confirma. Costo Firebase: 1 escritura por tarjeta creada o completada;
+// 0 lecturas de nube (todo se compara en local con getTodos).
+let generadorEstado = { eventos: null, nuevas: [], completar: [], circuitos: [], categorias: [], competencias: [], ocupado: false, teclaEscape: false };
+
+function generadorSvc() {
+    return (typeof window !== 'undefined' && window.__CDA_MODULES__?.generadorCompetencias) || null;
+}
+
+function actualizarBotonGeneradorCompetencias() {
+    const btn = document.getElementById('btn-generar-competencias');
+    if (btn) btn.style.display = esAdmin() ? '' : 'none';
+}
+
+// Descarga y parsea el CSV sin tocar calendarioEventos ni el render del calendario anual.
+async function descargarEventosCalendarioParaGenerador() {
+    const cfg = await cargarConfiguracionGlobal();
+    const url = urlSegura(cfg && cfg.urlGoogleSheets);
+    if (!/^https?:/i.test(url)) throw new Error('No hay un enlace CSV de Google Sheets configurado. Cargalo desde Configuración.');
+    const conector = url.includes('?') ? '&' : '?';
+    const res = await fetch(`${url}${conector}t=${Date.now()}`);
+    if (!res.ok) {
+        const motivo = res.status === 400 ? 'la solicitud es inválida (posible URL mal configurada)' : `error de lectura (HTTP ${res.status})`;
+        throw new Error(`No se pudo leer la planilla: ${motivo}.`);
+    }
+    return parsearCalendarioCSV(await res.text());
+}
+
+async function abrirGeneradorCompetencias() {
+    if (!esAdmin()) { mostrarToast('Solo el administrador puede generar tarjetas desde el calendario.', 'error'); return; }
+    const selMes = document.getElementById('gen-comp-mes');
+    const hoy = new Date();
+    if (selMes && selMes.options.length === 0) {
+        const svc = generadorSvc();
+        (svc ? svc.MESES_NOMBRE : []).forEach((nombre, i) => {
+            const op = document.createElement('option');
+            op.value = String(i);
+            op.textContent = nombre;
+            selMes.appendChild(op);
+        });
+        selMes.value = String(hoy.getMonth());
+    }
+    const inAnio = document.getElementById('gen-comp-anio');
+    if (inAnio && !inAnio.value) inAnio.value = String(hoy.getFullYear());
+    generadorEstado.nuevas = []; generadorEstado.completar = [];
+    document.getElementById('gen-comp-lista').replaceChildren();
+    generadorMensaje('Elegí año y mes y tocá "Cargar calendario".');
+    generadorActualizarResumen();
+    if (!generadorEstado.teclaEscape) {
+        generadorEstado.teclaEscape = true;
+        document.addEventListener('keydown', (ev) => {
+            const m = document.getElementById('modal-generar-competencias');
+            if (ev.key === 'Escape' && m && m.classList.contains('active')) closeModal('modal-generar-competencias');
+        });
+    }
+    openModal('modal-generar-competencias');
+    const primero = document.getElementById('gen-comp-anio');
+    if (primero) primero.focus();
+}
+
+function generadorMensaje(texto, error = false) {
+    const el = document.getElementById('gen-comp-estado');
+    if (!el) return;
+    el.textContent = texto;
+    el.style.color = error ? 'var(--danger, #ff4757)' : 'var(--text-secondary)';
+}
+
+async function generadorCargar(forzar = false) {
+    if (!esAdmin()) return;
+    const svc = generadorSvc();
+    if (!svc) { generadorMensaje('El generador no está disponible (módulo no cargado).', true); return; }
+    const anio = Number(document.getElementById('gen-comp-anio').value);
+    const mes0 = Number(document.getElementById('gen-comp-mes').value);
+    if (!Number.isInteger(anio) || anio < 2000 || anio > 2100 || !Number.isInteger(mes0) || mes0 < 0 || mes0 > 11) {
+        generadorMensaje('Año o mes inválido.', true);
+        return;
+    }
+    generadorMensaje('Cargando calendario...');
+    try {
+        if (forzar || !generadorEstado.eventos) {
+            // Si el calendario anual ya está cargado en memoria se reutiliza (sin nueva descarga).
+            generadorEstado.eventos = (!forzar && Array.isArray(calendarioEventos) && calendarioEventos.length)
+                ? calendarioEventos
+                : await descargarEventosCalendarioParaGenerador();
+        }
+        await cargarArchivoCompetencias();
+        const [competencias, circuitos, categorias] = await Promise.all([
+            getTodos('competencias'), getTodos('circuitos'), getTodos('categorias')
+        ]);
+        generadorEstado.competencias = competencias;
+        generadorEstado.circuitos = deduplicarCircuitos(circuitos);
+        generadorEstado.categorias = deduplicarCategorias(categorias);
+        const plan = svc.planificar({
+            eventos: generadorEstado.eventos, mes0, anio,
+            circuitos: generadorEstado.circuitos, categorias: generadorEstado.categorias, competencias
+        });
+        generadorEstado.nuevas = plan.nuevas;
+        generadorEstado.completar = plan.completar;
+        generadorEstado.nuevas.concat(generadorEstado.completar).forEach(p => {
+            p._baseIds = Array.isArray(p.categoriasIds) ? p.categoriasIds.slice() : [];
+            p._sel = !p.existente;
+        });
+        generadorRenderizar();
+        const total = plan.nuevas.length + plan.completar.length;
+        generadorMensaje(total === 0
+            ? 'El calendario no trae eventos para ese mes.'
+            : `${plan.nuevas.length} tarjeta(s) propuestas y ${plan.completar.length} por completar. Revisá y confirmá.`);
+    } catch (err) {
+        console.warn('[generador] no se pudo cargar el calendario:', err?.message || err);
+        generadorMensaje(`No se pudo leer el calendario: ${err?.message || err}`, true);
+    }
+}
+
+function generadorBloqueada(p) {
+    const fecha = p.tipo === 'completar'
+        ? (generadorEstado.competencias.find(c => String(c.id) === String(p.competenciaId)) || {}).fechaInicio
+        : p.fechaInicio;
+    return competenciaEstaArchivada({ fechaInicio: fecha }) && !puedeEditarArchivada();
+}
+
+function generadorErrores(p) {
+    const svc = generadorSvc();
+    const errores = svc ? svc.validarPropuesta(p) : ['Módulo no disponible.'];
+    if (generadorBloqueada(p)) errores.push('Año archivado: necesitás el permiso «editar archivadas».');
+    return errores;
+}
+
+function generadorActualizarResumen() {
+    const todas = generadorEstado.completar.concat(generadorEstado.nuevas);
+    const n = todas.filter(p => p._sel && !p.existente && generadorErrores(p).length === 0).length;
+    const btn = document.getElementById('gen-comp-crear');
+    if (!btn) return;
+    btn.textContent = `Crear ${n} tarjeta${n === 1 ? '' : 's'}`;
+    btn.disabled = n === 0 || generadorEstado.ocupado;
+}
+
+function generadorOpcionesCircuito(select, p, textoVacio) {
+    const vacio = document.createElement('option');
+    vacio.value = '';
+    vacio.textContent = textoVacio;
+    select.appendChild(vacio);
+    generadorEstado.circuitos.forEach(c => {
+        const op = document.createElement('option');
+        op.value = String(c.id);
+        op.textContent = `${c.nombre} (${c.ubicacion})`;
+        select.appendChild(op);
+    });
+    select.value = p.circuitoId === null || p.circuitoId === undefined ? '' : String(p.circuitoId);
+}
+
+function generadorRenderizar() {
+    const cont = document.getElementById('gen-comp-lista');
+    cont.replaceChildren();
+    const svc = generadorSvc();
+    const filas = [];
+    const crearEl = (tag, texto, clase) => {
+        const el = document.createElement(tag);
+        if (texto !== undefined) el.textContent = texto;
+        if (clase) el.className = clase;
+        return el;
+    };
+
+    const refrescarTodo = () => {
+        svc.detectarExistentes(generadorEstado.nuevas, generadorEstado.competencias);
+        filas.forEach(f => f.actualizar());
+        generadorActualizarResumen();
+    };
+
+    const construirFila = (p, idx) => {
+        const fila = crearEl('div', undefined, 'gen-comp-fila');
+        const cab = crearEl('div', undefined, 'gen-comp-cab');
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.id = `gen-comp-chk-${idx}`;
+        const lblChk = crearEl('label', undefined, 'gen-comp-lbl');
+        lblChk.htmlFor = chk.id;
+        lblChk.textContent = p.tipo === 'completar' ? 'Completar lugar' : 'Crear';
+        const estadoEl = crearEl('span', undefined, 'tag');
+        cab.append(chk, lblChk, estadoEl);
+        fila.appendChild(cab);
+
+        const cuerpo = crearEl('div', undefined, 'gen-comp-cuerpo');
+        const campo = (etiqueta, control, id) => {
+            const g = crearEl('div', undefined, 'gen-comp-campo');
+            const l = crearEl('label', etiqueta);
+            if (id) { control.id = id; l.htmlFor = id; }
+            g.append(l, control);
+            return g;
+        };
+
+        // Nombre (editable en altas; solo texto al completar)
+        if (p.tipo === 'completar') {
+            cuerpo.appendChild(campo('Tarjeta', crearEl('div', `${p.nombreActual} → ${p.nuevoLugar}`), null));
+        } else {
+            const inNombre = document.createElement('input');
+            inNombre.type = 'text';
+            inNombre.maxLength = 120;
+            inNombre.value = p.nombre;
+            inNombre.addEventListener('input', () => { p.nombre = inNombre.value; generadorActualizarResumen(); });
+            cuerpo.appendChild(campo('Nombre', inNombre, `gen-comp-nombre-${idx}`));
+            cuerpo.appendChild(campo('Lugar (calendario)', crearEl('div', p.lugar), null));
+        }
+
+        // Circuito
+        const selCirc = document.createElement('select');
+        const vacioTxt = (p.tipo === 'completar' || !p.aConfirmar) ? 'Elegir autódromo...' : 'A confirmar';
+        generadorOpcionesCircuito(selCirc, p, vacioTxt);
+        selCirc.addEventListener('change', () => {
+            p.circuitoId = selCirc.value === '' ? null : Number(selCirc.value);
+            refrescarTodo();
+        });
+        cuerpo.appendChild(campo('Autódromo', selCirc, `gen-comp-circuito-${idx}`));
+
+        // Fechas (solo altas)
+        if (p.tipo !== 'completar') {
+            const inIni = document.createElement('input'); inIni.type = 'date'; inIni.value = p.fechaInicio || '';
+            const inFin = document.createElement('input'); inFin.type = 'date'; inFin.value = p.fechaFin || '';
+            inIni.addEventListener('change', () => { p.fechaInicio = inIni.value; refrescarTodo(); });
+            inFin.addEventListener('change', () => { p.fechaFin = inFin.value; refrescarTodo(); });
+            cuerpo.appendChild(campo('Fecha inicio', inIni, `gen-comp-inicio-${idx}`));
+            cuerpo.appendChild(campo('Fecha fin', inFin, `gen-comp-fin-${idx}`));
+
+            // Categorías: chips resueltos y selector para las sin resolver
+            const catsBox = crearEl('div', undefined, 'gen-comp-cats');
+            const nombreCat = (id) => (generadorEstado.categorias.find(c => String(c.id) === String(id)) || {}).nombre || String(id);
+            p._baseIds.forEach(id => catsBox.appendChild(crearEl('span', nombreCat(id), 'tag')));
+            p._elegidas = p._elegidas || {};
+            p.categoriasSinResolver.forEach((nombreCal, k) => {
+                const sel = document.createElement('select');
+                sel.id = `gen-comp-cat-${idx}-${k}`;
+                sel.setAttribute('aria-label', `Categoría para "${nombreCal}"`);
+                const v = document.createElement('option'); v.value = ''; v.textContent = `Elegir para "${nombreCal}"...`;
+                sel.appendChild(v);
+                generadorEstado.categorias.forEach(c => {
+                    const op = document.createElement('option'); op.value = String(c.id); op.textContent = c.nombre; sel.appendChild(op);
+                });
+                sel.addEventListener('change', () => {
+                    p._elegidas[nombreCal] = sel.value === '' ? null : Number(sel.value);
+                    const extra = Object.values(p._elegidas).filter(v2 => v2 !== null && v2 !== undefined);
+                    p.categoriasIds = Array.from(new Set(p._baseIds.concat(extra)));
+                    generadorActualizarResumen();
+                    fila.querySelector('.gen-comp-errores').dispatchEvent(new Event('actualizar'));
+                });
+                catsBox.appendChild(sel);
+            });
+            cuerpo.appendChild(campo('Categorías', catsBox, null));
+        } else {
+            cuerpo.appendChild(campo('Categoría', crearEl('div', p.categoriaCalendario), null));
+        }
+        fila.appendChild(cuerpo);
+
+        const avisos = crearEl('ul', undefined, 'gen-comp-avisos');
+        (p.advertencias || []).forEach(a => avisos.appendChild(crearEl('li', a)));
+        fila.appendChild(avisos);
+        const errEl = crearEl('div', undefined, 'gen-comp-errores');
+        errEl.setAttribute('role', 'status');
+        fila.appendChild(errEl);
+
+        const actualizar = () => {
+            const existente = p.tipo !== 'completar' && !!p.existente;
+            const bloqueada = generadorBloqueada(p);
+            if (existente) { p._sel = false; p._eraExistente = true; }
+            else if (p._eraExistente) { p._sel = true; p._eraExistente = false; }
+            chk.disabled = existente || bloqueada;
+            chk.checked = !!p._sel && !chk.disabled;
+            estadoEl.textContent = existente ? 'Ya existe' : (p.tipo === 'completar' ? 'Lugar confirmado' : (p.aConfirmar ? 'A confirmar' : 'Nueva'));
+            estadoEl.title = existente ? (p.motivoExistente || '') : '';
+            fila.classList.toggle('gen-comp-existente', existente);
+            const errores = (existente || !p._sel) ? [] : generadorErrores(p);
+            errEl.textContent = errores.join(' ');
+        };
+        errEl.addEventListener('actualizar', actualizar);
+        chk.addEventListener('change', () => { p._sel = chk.checked; actualizar(); generadorActualizarResumen(); });
+        filas.push({ actualizar });
+        actualizar();
+        return fila;
+    };
+
+    let i = 0;
+    generadorEstado.completar.forEach(p => cont.appendChild(construirFila(p, i++)));
+    generadorEstado.nuevas.forEach(p => cont.appendChild(construirFila(p, i++)));
+    generadorActualizarResumen();
+}
+
+async function generadorCrear() {
+    if (!esAdmin()) { mostrarToast('Solo el administrador puede generar tarjetas desde el calendario.', 'error'); return; }
+    if (generadorEstado.ocupado) return;
+    const svc = generadorSvc();
+    if (!svc) return;
+    generadorEstado.ocupado = true;
+    generadorActualizarResumen();
+    let creadas = 0, completadas = 0, fallidas = 0, bloqueadas = 0;
+    try {
+        await cargarArchivoCompetencias();
+        // Relee lo local para no duplicar si otra corrida ya creó alguna.
+        generadorEstado.competencias = await getTodos('competencias');
+        svc.detectarExistentes(generadorEstado.nuevas, generadorEstado.competencias);
+
+        for (const p of generadorEstado.completar) {
+            if (!p._sel || generadorErrores(p).length) { if (p._sel && generadorBloqueada(p)) bloqueadas++; continue; }
+            const comp = await obtenerPorId('competencias', p.competenciaId);
+            if (!comp || !(comp.origenCalendario && comp.origenCalendario.pendiente)) { fallidas++; continue; }
+            const nuevo = svc.aplicarCompletado(comp, p);
+            const ok = await guardarCompetenciaVerificada(nuevo);
+            if (ok) completadas++; else fallidas++;
+        }
+        for (const p of generadorEstado.nuevas) {
+            if (!p._sel || p.existente) continue;
+            if (generadorBloqueada(p)) { bloqueadas++; continue; }
+            if (generadorErrores(p).length) continue;
+            const primeraCat = generadorEstado.categorias.find(c => String(c.id) === String(p.categoriasIds[0]));
+            const codigo = await generarCodigoCompetencia(obtenerSiglaCategoria(primeraCat ? primeraCat.nombre : ''));
+            const item = svc.construirCompetencia(p, { codigo, ahora: new Date().toISOString() });
+            const ok = await guardarCompetenciaVerificada(item);
+            if (ok) creadas++; else fallidas++;
+        }
+    } catch (err) {
+        console.warn('[generador] error al crear tarjetas:', err?.message || err);
+        fallidas++;
+    } finally {
+        generadorEstado.ocupado = false;
+    }
+    dashboardDirty = true;
+    const partes = [];
+    if (creadas) partes.push(`${creadas} tarjeta(s) creada(s)`);
+    if (completadas) partes.push(`${completadas} completada(s)`);
+    if (bloqueadas) partes.push(`${bloqueadas} bloqueada(s) por año archivado`);
+    if (fallidas) partes.push(`${fallidas} fallaron`);
+    mostrarToast(partes.length ? partes.join(', ') + '.' : 'No había nada para crear.', fallidas ? 'error' : (creadas || completadas ? 'success' : 'info'));
+    await listarCompetencias();
+    await generadorCargar(false);
+    if (partes.length) generadorMensaje(partes.join(', ') + '.', fallidas > 0);
+}
+
+// Guarda una competencia y verifica el resultado: no informa éxito sin comprobarlo.
+async function guardarCompetenciaVerificada(item) {
+    let ok = false;
+    try {
+        const resp = await conCorteDeSeguridad(guardar('competencias', item), 1500, '__corte__');
+        ok = !!resp && resp !== '__corte__';
+        if (!ok && item.id !== undefined && item.id !== null) {
+            const g = await obtenerPorId('competencias', item.id);
+            ok = !!g && !!g.origenCalendario && !!item.origenCalendario &&
+                g.origenCalendario.clave === item.origenCalendario.clave;
+        }
+    } catch (err) {
+        console.warn('[generador] no se pudo guardar la competencia:', err?.message || err);
+    }
+    return ok;
+}
+
+window.abrirGeneradorCompetencias = abrirGeneradorCompetencias;
+window.generadorCargar = generadorCargar;
+window.generadorCrear = generadorCrear;
+
 async function eliminarCompetencia(id) {
     if (!puedeEditar('eliminar')) return;
     try {
+        const compAEliminar = await obtenerPorId('competencias', id);
+        await cargarArchivoCompetencias();
+        if (competenciaEstaArchivada(compAEliminar) && !puedeEditarArchivada()) {
+            mostrarToast(MSJ_COMPETENCIA_ARCHIVADA, 'error');
+            return;
+        }
         // Integridad referencial: las rendiciones son registros financieros, por
         // eso bloquean el borrado en lugar de eliminarse en cascada.
         const rendiciones = (await getTodos('rendiciones'))
@@ -1751,9 +2291,10 @@ async function limpiarCompetenciaDeStaff(competenciaId) {
 // ==================== EDICIÓN INLINE DEL MONTO A FACTURAR ====================
 async function editarMontoFacturarInplace(compId) {
     if (!puedeEditar('editar')) return;
-    
+
     const comp = await obtenerPorId('competencias', compId);
     if (!comp) return;
+    if (competenciaEstaArchivada(comp) && !puedeEditarArchivada()) { mostrarToast(MSJ_COMPETENCIA_ARCHIVADA, 'error'); return; }
 
     // Calcular el valor auto-calculado para referencia
     const gastos = await getTodos('gastos');
@@ -1805,6 +2346,7 @@ async function editarTotalCompetenciaInplace(compId) {
 
     const comp = await obtenerPorId('competencias', compId);
     if (!comp) return;
+    if (competenciaEstaArchivada(comp) && !puedeEditarArchivada()) { mostrarToast(MSJ_COMPETENCIA_ARCHIVADA, 'error'); return; }
 
     // Calcular el valor auto-calculado para referencia (incluyendo gastos simples + detallados)
     const gastos = await getTodos('gastos');
@@ -7463,6 +8005,9 @@ function renderizarMatrizPermisos(permisosIniciales) {
     container.appendChild(grid);
 }
 
+// Etiquetas visibles de funciones cuyo nombre interno no es descriptivo.
+const ETIQUETAS_FUNCION_PERMISO = { archivadas: 'editar archivadas' };
+
 /** Crea la fila de un módulo: nombre + checkbox por cada función admitida. */
 function _crearFilaPermisosModulo(modulo, permisosIniciales, esRolAdmin) {
     const fila = document.createElement('div');
@@ -7497,7 +8042,7 @@ function _crearFilaPermisosModulo(modulo, permisosIniciales, esRolAdmin) {
         }
 
         label.appendChild(cb);
-        label.appendChild(document.createTextNode(funcion));
+        label.appendChild(document.createTextNode(ETIQUETAS_FUNCION_PERMISO[funcion] || funcion));
         acciones.appendChild(label);
     }
     fila.appendChild(acciones);
@@ -7541,6 +8086,13 @@ function recolectarPermisosDelModal() {
         const fila = _filaDeCheckbox(cb);
         if (fila && fila.style.display === 'none') return; // fila oculta (configuracion no-admin)
         (permisos[cb.dataset.modulo] ||= {})[cb.dataset.funcion] = true;
+    });
+    // 'archivadas' destildada se guarda como false explícito: sin esto, normalizarPermisos()
+    // lo interpretaría como "clave ausente" y se lo repondría a los editores.
+    container.querySelectorAll('input[data-modulo][data-funcion="archivadas"]:not(:checked)').forEach(cb => {
+        const fila = _filaDeCheckbox(cb);
+        if (fila && fila.style.display === 'none') return;
+        (permisos[cb.dataset.modulo] ||= {}).archivadas = false;
     });
     return permisos;
 }
@@ -8391,7 +8943,7 @@ async function actualizarSelectoresFormularios() {
         });
         const anosArr = Array.from(anos).sort((a,b) => b-a);
         filtroAnoCal.innerHTML = '<option value="todos">Todos</option>';
-        anosArr.forEach(y => filtroAnoCal.innerHTML += '<option value="' + y + '">' + y + '</option>');
+        anosArr.forEach(y => filtroAnoCal.innerHTML += '<option value="' + y + '">' + y + (esAnoArchivado(y) ? ' (archivado)' : '') + '</option>');
         filtroAnoCal.value = savedY || 'todos';
     }
 }

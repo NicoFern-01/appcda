@@ -13,7 +13,7 @@ export const CATALOGO_MODULOS = Object.freeze([
   { id: 'dashboard',              nombre: 'Dashboard',                     icono: 'fa-gauge',           orden: 1,  funciones: ['ver'] },
   { id: 'calendario',             nombre: 'Calendario',                    icono: 'fa-calendar-days',   orden: 2,  funciones: ['ver'] },
   { id: 'designaciones-personal', nombre: 'Designación de Personal',       icono: 'fa-people-group',    orden: 2.5, funciones: ['ver', 'crear', 'editar', 'eliminar'] },
-  { id: 'competencias',           nombre: 'Competencias',                  icono: 'fa-calendar-days',   orden: 3,  funciones: ['ver', 'crear', 'editar', 'eliminar'] },
+  { id: 'competencias',           nombre: 'Competencias',                  icono: 'fa-calendar-days',   orden: 3,  funciones: ['ver', 'crear', 'editar', 'eliminar', 'archivadas'] },
   { id: 'gastos',                 nombre: 'Gastos',                        icono: 'fa-receipt',         orden: 4,  funciones: ['ver', 'crear', 'editar', 'eliminar'] },
   { id: 'carga-detallada',        nombre: 'Carga Detallada (Rendiciones)', icono: 'fa-file-invoice',    orden: 5,  funciones: ['ver', 'crear', 'editar', 'eliminar'] },
   { id: 'personal-competencia',   nombre: 'Personal por Competencia',      icono: 'fa-people-group',    orden: 6,  funciones: ['ver', 'crear', 'editar', 'eliminar'] },
@@ -39,7 +39,7 @@ export const MODULOS_MAP = Object.freeze(
   Object.fromEntries(CATALOGO_MODULOS.map((m) => [m.id, m]))
 );
 
-const ACCIONES_VALIDAS = Object.freeze(['ver', 'crear', 'editar', 'eliminar']);
+const ACCIONES_VALIDAS = Object.freeze(['ver', 'crear', 'editar', 'eliminar', 'archivadas']);
 const ROL_ADMIN = 'admin';
 const MODULOS_SOLO_LECTURA = Object.freeze(['dashboard', 'estadisticas-personal']);
 
@@ -64,6 +64,8 @@ function construirPresetRol(rol) {
         editar: true,
         eliminar: modulo.id === 'designaciones-personal'
       };
+      // Editar/eliminar competencias de años archivados: el editor lo tiene por defecto.
+      if (modulo.id === 'competencias' && rol === 'editor') preset[modulo.id].archivadas = true;
     }
   }
   return preset;
@@ -99,6 +101,14 @@ export function normalizarPermisos(rol, permisos) {
       funcionesValidas[funcion] = Boolean(
         permsModulo && typeof permsModulo === 'object' && permsModulo[funcion] === true
       );
+      // Editores guardados antes de existir 'archivadas': la clave ausente => true.
+      // Un `archivadas: false` explícito se respeta.
+      if (
+        rol === 'editor' && modulo.id === 'competencias' && funcion === 'archivadas' &&
+        permsModulo && typeof permsModulo === 'object' && permsModulo.archivadas === undefined
+      ) {
+        funcionesValidas[funcion] = true;
+      }
     }
     saneado[modulo.id] = funcionesValidas;
   }
