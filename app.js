@@ -5913,18 +5913,30 @@ function crearFilaComentarioAav(doc, puedeEditar) {
         btn.type = 'button';
         btn.className = 'btn btn-secondary aav-btn-guardar-comentario';
         btn.textContent = 'Guardar comentario';
-        btn.addEventListener('click', async () => {
-            btn.disabled = true;
-            try {
-                const r = await guardarComentarioAav(doc.id, ta.value);
-                if (r) {
-                    punto.style.display = r.comentario ? '' : 'none';
-                    pintarInfo(r.comentarioActualizadoEn, r.comentarioPor);
-                }
-            } finally {
-                btn.disabled = false;
+        // Una sola escritura en curso: el clic del botón y el guardado al salir del
+        // campo (evento 'change') comparten la misma operación y no duplican escrituras.
+        let enCurso = null;
+        const guardarDesdeUi = () => {
+            if (!enCurso) {
+                btn.disabled = true;
+                enCurso = (async () => {
+                    try {
+                        const r = await guardarComentarioAav(doc.id, ta.value);
+                        if (r) {
+                            punto.style.display = r.comentario ? '' : 'none';
+                            pintarInfo(r.comentarioActualizadoEn, r.comentarioPor);
+                        }
+                    } finally {
+                        btn.disabled = false;
+                        enCurso = null;
+                    }
+                })();
             }
-        });
+            return enCurso;
+        };
+        btn.addEventListener('click', guardarDesdeUi);
+        // Guarda al salir del campo si el texto cambió (evita perder lo escrito si no se aprieta el botón).
+        ta.addEventListener('change', guardarDesdeUi);
         cuerpo.appendChild(btn);
     }
     det.append(sum, cuerpo);

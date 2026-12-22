@@ -2,6 +2,10 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 21/12/2026 (s): Control AAV — comentario se guarda al salir del campo
+- Causa probable: el comentario solo se guardaba con el botón "Guardar comentario"; si se salía sin apretarlo se perdía (el guardado local/nube funciona: lo prueba test (j)). Ahora `app.js` (`crearFilaComentarioAav`) también guarda en el evento `change` del textarea (solo si cambió; clic y change comparten una única escritura en curso). Costo Firebase: 1 escritura por cambio real, sin escrituras extra.
+- Test nuevo (j2) en tests/control-aav.spec.js; spec control-aav completo: 23 ok. Sin commit/deploy aún (pendiente OK del usuario).
+
 ## Sesión 21/12/2026 (r): Función control AAV — encabezados por palabras + columna ausente vs celda vacía
 - Facturas de solo ceros se descartan (`normalizarNroFactura` -> ''): CDA ordenado pasó de 1.048.575 a 1.082 registros.
 - Columna AUSENTE en el archivo -> "NO APLICA"; celda VACÍA con columna presente -> "DIFERENTE". Los parsers adjuntan `.columnas={nombre,importe,fecha}` (por `conInfo`/`registrosGenericos`); `compararFuentes` los lee (arrays planos: todo true). KPIs cuentan solo los aplicables. Texto de aviso `sinDatos`: filas comparadas como "DIFERENTE"; `noExiste`: columna "NO APLICA".

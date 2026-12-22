@@ -632,6 +632,29 @@ test.describe('Funcion control AAV — UX informe, nombre y comentarios del resu
     expect(ws).not.toBe('nowrap');
   });
 
+  test('(j2) el comentario se guarda al salir del campo, sin apretar el botón (una sola escritura)', async ({ page }) => {
+    await prepararVista(page);
+    await cargarArchivos(page, { aav: AAV_OK, cda: CDA_OK, web: WEB_OK });
+    await page.click('#btn-ejecutar-control-aav');
+    await expect(page.locator('#aav-historial-body tr[data-comparativa-id]')).toHaveCount(1);
+    await page.locator('#aav-historial-body .aav-comentarios > summary').click();
+    const ta = page.locator('#aav-historial-body .aav-comentario-texto');
+    await ta.fill('Seguimiento: llamar al piloto');
+    expect((await leerComparativas(page))[0].comentario).toBeUndefined();
+    await ta.blur();
+    await expect.poll(async () => (await leerComparativas(page))[0].comentario).toBe('Seguimiento: llamar al piloto');
+    const v1 = (await leerComparativas(page))[0].version;
+    // Sin cambios, salir del campo de nuevo no vuelve a escribir.
+    await ta.focus();
+    await ta.blur();
+    await page.waitForTimeout(400);
+    expect((await leerComparativas(page))[0].version).toBe(v1);
+    // Re-render del historial (como salir y volver a entrar): el texto sigue ahí.
+    await page.evaluate(() => window.renderHistorialAav());
+    await page.locator('#aav-historial-body .aav-comentarios > summary').click();
+    await expect(page.locator('#aav-historial-body .aav-comentario-texto')).toHaveValue('Seguimiento: llamar al piloto');
+  });
+
   test('(j) renombrar y comentar un resumen: solo guarda si cambió; registros viejos siguen funcionando', async ({ page }) => {
     await prepararVista(page);
     await cargarArchivos(page, { aav: AAV_OK, cda: CDA_OK, web: WEB_OK });
