@@ -5308,7 +5308,27 @@ function aavModulo() {
 async function leerXlsxParaAav(buffer) {
     const XLSX = await cargarXLSX();
     const libro = XLSX.read(buffer, { type: 'array' });
-    return libro.SheetNames.map(nombre => XLSX.utils.sheet_to_json(libro.Sheets[nombre], { header: 1, raw: true, defval: '' }));
+    // Hojas con formato hasta el final (~1.048.576 filas): se lee solo hasta la ultima celda con dato.
+    return libro.SheetNames.map(nombre => {
+        const hoja = libro.Sheets[nombre];
+        const opciones = { header: 1, raw: true, defval: '' };
+        try {
+            let maxR = -1;
+            let maxC = -1;
+            for (const k of Object.keys(hoja)) {
+                if (k[0] === '!') continue;
+                const v = hoja[k] && hoja[k].v;
+                if (v === undefined || v === null || v === '') continue;
+                const c = XLSX.utils.decode_cell(k);
+                if (c.r > maxR) maxR = c.r;
+                if (c.c > maxC) maxC = c.c;
+            }
+            if (maxR < 0) return [];
+            const ref = XLSX.utils.decode_range(hoja['!ref'] || 'A1');
+            opciones.range = { s: { r: ref.s.r, c: ref.s.c }, e: { r: Math.min(ref.e.r, maxR), c: Math.min(ref.e.c, maxC) } };
+        } catch (e) { /* sin recorte: se lee la hoja completa */ }
+        return XLSX.utils.sheet_to_json(hoja, opciones);
+    });
 }
 
 function mensajeAav(texto, tipo) {
@@ -5316,6 +5336,33 @@ function mensajeAav(texto, tipo) {
     if (!el) return;
     el.textContent = texto || '';
     el.style.color = tipo === 'error' ? 'var(--accent)' : 'var(--text-secondary)';
+}
+
+/** Recuadro de aviso (no error): avisos de datos faltantes + columnas usadas por archivo. Solo textContent. */
+function mostrarAvisosAav(advertencias, mapeos) {
+    const el = document.getElementById('aav-avisos');
+    if (!el) return;
+    el.textContent = '';
+    const avisos = Array.isArray(advertencias) ? advertencias : [];
+    const mapas = Array.isArray(mapeos) ? mapeos : [];
+    if (!avisos.length && !mapas.length) { el.hidden = true; return; }
+    const agregar = (titulo, lista) => {
+        if (!lista.length) return;
+        const h = document.createElement('strong');
+        h.textContent = titulo;
+        el.appendChild(h);
+        const ul = document.createElement('ul');
+        ul.style.cssText = 'margin:0.25rem 0 0.5rem 1.25rem;padding:0;';
+        lista.forEach(t => {
+            const li = document.createElement('li');
+            li.textContent = String(t);
+            ul.appendChild(li);
+        });
+        el.appendChild(ul);
+    };
+    agregar(avisos.length ? 'Avisos: el control corrió, pero faltan datos' : '', avisos);
+    agregar('Columnas usadas en cada archivo (verificá que sean las correctas)', mapas);
+    el.hidden = false;
 }
 
 /** Reemplaza los 3 <input type="file"> por copias nuevas (sin archivo seleccionado). */
@@ -5514,6 +5561,7 @@ function limpiarControlAav() {
     aavChip = null;
     reiniciarInputsAav();
     mensajeAav('');
+    mostrarAvisosAav([], []);
     renderKpisAav();
     renderTablaAav();
 }
@@ -5597,6 +5645,7 @@ async function ejecutarControlAav() {
     aavProcesando = true;
     if (btn) btn.disabled = true;
     mensajeAav('Procesando archivos...');
+    mostrarAvisosAav([], []);
     let salida;
     try {
         salida = await svc.ejecutarComparacion({ aav, cda, web, leerXlsx: leerXlsxParaAav, modoInteligente });
@@ -5611,6 +5660,7 @@ async function ejecutarControlAav() {
 
     try {
         mostrarResultadosAav(salida.resultados, salida.kpis);
+        mostrarAvisosAav(salida.advertencias, salida.mapeos);
         mensajeAav(`Control finalizado: ${salida.kpis.totalAav} facturas de la Base AAV analizadas.`);
         try {
             await guardarComparativaAav(svc, salida.resultados, salida.kpis, modoInteligente);

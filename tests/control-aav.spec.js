@@ -542,7 +542,8 @@ test.describe('Funcion control AAV — persistencia compacta, historial y permis
   test('(g) columnas faltantes: mensaje claro con el archivo y nada guardado', async ({ page }) => {
     await prepararVista(page);
     await cargarArchivos(page, {
-      aav: 'Nro Factura,Piloto,Fecha de Pago\n1,A B,01/01/2026',
+      // Sin columna de factura (la unica obligatoria): el error lista las columnas halladas.
+      aav: 'Piloto,Importe,Fecha de Pago\nA B,10,01/01/2026',
       cda: CDA_OK,
       web: WEB_OK,
     });

@@ -61,11 +61,20 @@ export function normalizarNroFactura(valor) {
     if (!Number.isFinite(valor)) return '';
     s = Number.isInteger(valor) ? String(valor) : String(Math.trunc(valor));
   } else {
-    s = String(valor);
+    s = String(valor).trim();
+    // Notacion cientifica ('6,5E+10') o decimal con ceros ('65000039787.0'): se lee como entero.
+    if (/^\d+([.,]\d+)?e[+-]?\d+$/i.test(s)) {
+      const n = Number(s.replace(',', '.'));
+      if (Number.isFinite(n) && n >= 0 && n < 1e21) return normalizarNroFactura(Math.trunc(n));
+    } else if (/^\d+[.,]0{1,2}$/.test(s)) {
+      s = s.replace(/[.,]0+$/, '');
+    }
   }
   const digitos = s.replace(/\D/g, '');
   if (!digitos) return '';
-  return digitos.replace(/^0+/, '') || '0';
+  // Una factura formada solo por ceros no es una factura (celdas con fórmulas que dan 0 en
+  // hojas con ~1M de filas formateadas): se descarta para no inflar totales ni la memoria.
+  return digitos.replace(/^0+/, '');
 }
 
 function fechaValida(a, m, d) {
@@ -317,84 +326,286 @@ function col(fila, nombre) {
   return fila[claveEncabezado(nombre)];
 }
 
-// Esquema generico por alias de encabezado (respaldo cuando el esquema original no aplica).
-const ALIAS_GENERICOS = Object.freeze({
-  factura: ['NRO DE FACTURA', 'NRO FACTURA', 'NUMERO DE FACTURA', 'NUMEROFACTURA', 'N FACTURA', 'NRO COMPROBANTE', 'FACT', 'FACTURA', 'COMPROBANTE'],
-  fecha: ['FECHA DE PAGO', 'FECHAPAGO', 'FECHA PAGO', 'FECHA'],
-  importe: ['IMPORTE', 'VALORUNITARIO', 'VALOR UNITARIO', 'TOTALFACTURADO', 'NETO C/DESC', 'TOTAL S/DESC', 'MONTO', 'TOTAL'],
-  nombre: ['PILOTO', 'NOMBREPILOTO', 'NOMBRE PILOTO', 'RAZON SOCIAL', 'NOMBRE Y APELLIDO', 'APELLIDO Y NOMBRE']
-});
-const CLAVES_GENERICAS = Object.freeze(Object.fromEntries(
-  Object.entries(ALIAS_GENERICOS).map(([campo, lista]) => [campo, lista.map(claveEncabezado)])
-));
+// ------------------------------------------------------------
+// MOTOR GENERICO DE ENCABEZADOS (por palabras, no por clave exacta)
+// Se usa cuando el esquema original de cada archivo no aplica. Reconoce columnas
+// en cualquier orden, con palabras de relleno ('de', 'del'), camelCase, guiones, etc.
+// Solo la columna de factura es obligatoria: lo demas se avisa y sigue.
+// ------------------------------------------------------------
 
-/** Busca (primeras 30 filas) un encabezado que cumpla el esquema generico. null si ninguno. */
-function filasGenericas(matrices) {
-  for (const matriz of matrices) {
-    const limite = Math.min(matriz.length, 30);
-    for (let i = 0; i < limite; i++) {
-      const claves = (matriz[i] || []).map(claveEncabezado);
-      const tiene = (lista) => lista.some((c) => claves.includes(c));
-      const nombreOk = tiene(CLAVES_GENERICAS.nombre) || (claves.includes('APELLIDO') && claves.includes('NOMBRE'));
-      if (!(tiene(CLAVES_GENERICAS.factura) && tiene(CLAVES_GENERICAS.fecha) && tiene(CLAVES_GENERICAS.importe) && nombreOk)) continue;
-      const filas = [];
-      for (let r = i + 1; r < matriz.length; r++) {
-        const cruda = matriz[r] || [];
-        if (cruda.every(celdaVacia)) continue;
-        const obj = {};
-        claves.forEach((clave, c) => { if (clave && !(clave in obj)) obj[clave] = cruda[c]; });
-        filas.push(obj);
-      }
-      return filas;
+const PALABRAS_VACIAS = new Set(['DE', 'DEL', 'LA', 'EL', 'LOS', 'LAS', 'Y']);
+const SINONIMOS_NRO = new Set(['NUMERO', 'NRO', 'NUM', 'N']);
+// Vocabulario para separar palabras pegadas en mayusculas ('NUMEROFACTURA' -> NUMERO FACTURA).
+const VOCABULARIO = Object.freeze([
+  'FACTURADO', 'COMPROBANTE', 'TRANSACCION', 'VENCIMIENTO', 'ELECTRONICO', 'UNITARIO', 'APELLIDO', 'LICENCIA',
+  'EMISION', 'IMPORTE', 'CLIENTE', 'FACTURA', 'NOMBRE', 'PILOTO', 'CODIGO', 'ESTADO', 'NUMERO', 'SOCIAL',
+  'FECHA', 'VALOR', 'TOTAL', 'MONTO', 'ORDEN', 'RAZON', 'NETO', 'PAGO', 'DESC', 'MAIL', 'NRO', 'DNI', 'DEL', 'DE'
+]);
+
+function segmentarPalabra(p) {
+  if (p === '') return [];
+  for (const w of VOCABULARIO) {
+    if (p.startsWith(w)) {
+      const resto = segmentarPalabra(p.slice(w.length));
+      if (resto) return [w, ...resto];
     }
   }
   return null;
 }
 
-/** Lee con el esquema original; si no aplica, prueba el generico; si tampoco, lanza el error original. */
-function leerFilasConRespaldo(entrada, etiqueta, obligatorias, grupos) {
+/** 'Numero de Factura' / 'NumeroFactura' / 'NUMERO_FACTURA' -> ['NRO', 'FACTURA']. */
+export function tokensEncabezado(valor) {
+  const base = sinTildes(valor).replace(/^\uFEFF/, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toUpperCase()
+    .replace(/N[°º]/g, 'NRO ');
+  const out = [];
+  for (const crudo of base.split(/[^A-Z0-9]+/).filter(Boolean)) {
+    let partes = [crudo];
+    if (crudo.length >= 8 && !VOCABULARIO.includes(crudo)) {
+      const seg = segmentarPalabra(crudo);
+      if (seg) partes = seg;
+    }
+    for (const p of partes) {
+      if (PALABRAS_VACIAS.has(p)) continue;
+      out.push(SINONIMOS_NRO.has(p) ? 'NRO' : p);
+    }
+  }
+  return out;
+}
+
+const tieneAlguna = (toks, lista) => lista.some((w) => toks.includes(w));
+
+function puntajeFactura(toks) {
+  if (tieneAlguna(toks, ['ESTADO', 'ORDEN', 'LICENCIA', 'CODIGO', 'ELECTRONICO', 'FECHA', 'IMPORTE', 'TOTAL', 'VALOR', 'MONTO', 'DESC', 'DNI', 'CLIENTE', 'MAIL'])) return 0;
+  if (!tieneAlguna(toks, ['FACTURA', 'FACT', 'COMPROBANTE'])) return 0;
+  return 10 + (toks.includes('NRO') ? 2 : 0);
+}
+
+function puntajeFecha(toks) {
+  if (!toks.includes('FECHA')) return 0;
+  if (tieneAlguna(toks, ['TRANSACCION', 'EMISION', 'VENCIMIENTO', 'VTO', 'ALTA', 'NACIMIENTO', 'CREACION'])) return 1;
+  return toks.includes('PAGO') ? 10 : 5;
+}
+
+/** Prioridad de una columna como importe (1 = la mejor, 0 = no sirve). */
+function prioridadImporte(toks) {
+  // 'IMPORTE AAV' (comision), 'NETO UNIT S/DESC' (unitario) e 'IVA ...' no son el importe cobrado.
+  if (tieneAlguna(toks, ['ESTADO', 'FECHA', 'DNI', 'CODIGO', 'IVA', 'CLIENTE', 'PILOTO', 'NOMBRE', 'MAIL', 'AAV', 'UNIT'])) return 0;
+  const t = (w) => toks.includes(w);
+  if (t('IMPORTE')) return 1;
+  if (t('VALOR') && t('UNITARIO')) return 2;
+  if (t('NETO') && t('DESC')) return 3;
+  if (t('TOTAL') && t('DESC')) return 4;
+  if (t('TOTAL') && t('FACTURADO')) return 5;
+  if (t('MONTO')) return 6;
+  if (t('TOTAL')) return 7;
+  return 0;
+}
+
+const NO_ES_NOMBRE = ['DNI', 'CODIGO', 'NRO', 'LICENCIA', 'MAIL', 'VEHICULO', 'ESTADO', 'FECHA', 'DESCRIPCION', 'ID'];
+
+function celdasEncabezado(fila) {
+  return (fila || []).map((c) => (c === null || c === undefined ? '' : String(c).replace(/\s+/g, ' ').trim()));
+}
+
+function digitosFactura(v) {
+  return normalizarNroFactura(v).length;
+}
+
+/** Entre varias columnas candidatas a factura, ordena: mas valores de >=8 digitos, luego mas valores, luego puntaje. */
+function ordenarCandidatasFactura(matriz, indice, cands) {
+  const stats = cands.map((c) => {
+    let largos = 0;
+    let validos = 0;
+    const tope = Math.min(matriz.length, indice + 1 + 5000);
+    for (let r = indice + 1; r < tope; r++) {
+      const n = digitosFactura((matriz[r] || [])[c.col]);
+      if (n > 0) validos++;
+      if (n >= 8) largos++;
+    }
+    return { ...c, largos, validos };
+  });
+  return stats.sort((a, b) => (b.largos - a.largos) || (b.validos - a.validos) || (b.puntaje - a.puntaje) || (a.col - b.col));
+}
+
+/** Asigna columnas a campos para UNA fila de encabezado. null si no hay columna de factura. */
+function mapearEncabezado(matriz, indice) {
+  const enc = celdasEncabezado(matriz[indice]);
+  const toks = enc.map(tokensEncabezado);
+
+  const candFactura = [];
+  toks.forEach((t, col) => { const puntaje = puntajeFactura(t); if (puntaje > 0) candFactura.push({ col, puntaje }); });
+  if (candFactura.length === 0) return null;
+  const facturas = ordenarCandidatasFactura(matriz, indice, candFactura).map((c) => c.col);
+
+  // Fecha: la de pago gana; las de transaccion/emision solo como ultimo recurso.
+  let fecha = null;
+  let fechaPuntaje = 0;
+  toks.forEach((t, col) => {
+    const p = puntajeFecha(t);
+    if (p > fechaPuntaje) { fecha = col; fechaPuntaje = p; }
+  });
+
+  const importes = toks
+    .map((t, col) => ({ col, p: prioridadImporte(t) }))
+    .filter((x) => x.p > 0)
+    .sort((a, b) => (a.p - b.p) || (a.col - b.col))
+    .map((x) => x.col);
+
+  // Nombre: piloto > razon social > apellido+nombre > nombre suelto > cliente (con aviso).
+  const idx = (pred) => toks.map((t, col) => (pred(t) ? col : -1)).filter((c) => c >= 0);
+  let nombre = null; // { columnas: number[], combinar: boolean, cliente: boolean }
+  const piloto = idx((t) => t.includes('PILOTO') && !tieneAlguna(t, NO_ES_NOMBRE));
+  const razon = idx((t) => t.includes('RAZON') && !tieneAlguna(t, ['CLIENTE', ...NO_ES_NOMBRE]));
+  const mixta = idx((t) => t.includes('APELLIDO') && t.includes('NOMBRE') && !tieneAlguna(t, ['CLIENTE', 'PILOTO', ...NO_ES_NOMBRE]));
+  const apellido = idx((t) => t.includes('APELLIDO') && !t.includes('NOMBRE') && !tieneAlguna(t, ['CLIENTE', 'PILOTO', ...NO_ES_NOMBRE]));
+  const nombreSuelto = idx((t) => t.includes('NOMBRE') && !t.includes('APELLIDO') && !tieneAlguna(t, ['CLIENTE', 'PILOTO', ...NO_ES_NOMBRE]));
+  const cliente = idx((t) => t.includes('CLIENTE') && (t.includes('NOMBRE') || t.includes('RAZON')) && !tieneAlguna(t, NO_ES_NOMBRE));
+  if (piloto.length) {
+    // 'Nombre del Piloto' antes que 'Piloto' a secas
+    piloto.sort((a, b) => (toks[b].includes('NOMBRE') - toks[a].includes('NOMBRE')) || (a - b));
+    nombre = { columnas: piloto, combinar: false, cliente: false };
+  } else if (razon.length) {
+    nombre = { columnas: razon, combinar: false, cliente: false };
+  } else if (mixta.length) {
+    nombre = { columnas: mixta, combinar: false, cliente: false };
+  } else if (apellido.length && nombreSuelto.length) {
+    nombre = { columnas: [apellido[0], nombreSuelto[0]], combinar: true, cliente: false };
+  } else if (nombreSuelto.length) {
+    nombre = { columnas: nombreSuelto, combinar: false, cliente: false };
+  } else if (cliente.length) {
+    nombre = { columnas: cliente, combinar: false, cliente: true };
+  }
+
+  const puntaje = 1 + (fecha !== null ? 1 : 0) + (importes.length ? 1 : 0) + (nombre ? 1 : 0);
+  return { indice, enc, facturas, fecha, fechaPuntaje, importes, nombre, puntaje };
+}
+
+/** Mejor fila de encabezado (primeras 30 filas de todas las hojas/tablas) con factura obligatoria. null si ninguna. */
+function analizarGenerico(matrices) {
+  let mejor = null;
+  for (const matriz of matrices) {
+    const limite = Math.min(matriz.length, 30);
+    for (let i = 0; i < limite; i++) {
+      const m = mapearEncabezado(matriz, i);
+      if (m && (!mejor || m.puntaje > mejor.puntaje)) mejor = { ...m, matriz };
+    }
+  }
+  return mejor;
+}
+
+/** Encabezados "probables" (fila con mas celdas de texto en las primeras 30) para el mensaje de error. */
+function columnasEncontradas(matrices) {
+  let mejor = [];
+  for (const matriz of matrices) {
+    const limite = Math.min(matriz.length, 30);
+    for (let i = 0; i < limite; i++) {
+      const textos = celdasEncabezado(matriz[i]).filter((c) => c !== '' && !/^[\d.,\s$-]+$/.test(c));
+      if (textos.length > mejor.length) mejor = textos;
+    }
+  }
+  return mejor.slice(0, 40);
+}
+
+function nombreColumna(enc, col) {
+  return enc[col] || `columna ${col + 1}`;
+}
+
+/** Lee con el esquema original; si no aplica, usa el motor generico; si tampoco hay factura, error claro. */
+function leerFilasConRespaldo(entrada, etiqueta, obligatorias, grupos, ejemploFactura) {
   const matrices = aMatrices(entrada);
   try {
     return { original: true, filas: filasPorEncabezado(matrices, obligatorias, grupos, etiqueta) };
   } catch (e) {
-    const genericas = filasGenericas(matrices);
-    if (!genericas) throw e;
-    return { original: false, filas: genericas };
+    const gen = analizarGenerico(matrices);
+    if (gen) return { original: false, gen };
+    const columnas = columnasEncontradas(matrices);
+    if (columnas.length === 0) throw e;
+    throw new Error(`Archivo ${etiqueta}: no se encontró la columna del número de factura (se esperaba algo como ${ejemploFactura}). `
+      + `Columnas encontradas: ${columnas.join(', ')}.`);
   }
 }
 
-function valorAlias(fila, campo) {
-  for (const clave of CLAVES_GENERICAS[campo]) {
-    const v = fila[clave];
-    if (!celdaVacia(v)) return v;
-  }
-  return '';
-}
-
-/** Registros { factura, piloto, importe, fecha } desde filas del esquema generico (sin filtro 091). */
-function registrosGenericos(filas) {
+/** Registros { factura, piloto, importe, fecha } con el motor generico (sin filtro 091), mas avisos y mapeo. */
+function registrosGenericos(gen, etiqueta) {
+  const { matriz, indice, enc, facturas, fecha, fechaPuntaje, importes, nombre } = gen;
   const out = [];
-  for (const f of filas) {
+  let conFecha = 0;
+  let conImporte = 0;
+  let conNombre = 0;
+  for (let r = indice + 1; r < matriz.length; r++) {
+    const cruda = matriz[r] || [];
+    if (cruda.every(celdaVacia)) continue;
     let factura = '';
-    for (const clave of CLAVES_GENERICAS.factura) {
-      factura = normalizarNroFactura(f[clave]);
+    for (const c of facturas) {
+      factura = normalizarNroFactura(cruda[c]);
       if (factura) break;
     }
     if (!factura) continue;
-    let piloto = textoCelda(valorAlias(f, 'nombre'));
-    if (!piloto) piloto = `${textoCelda(f.APELLIDO)} ${textoCelda(f.NOMBRE)}`.trim();
+
+    let piloto = '';
+    if (nombre) {
+      if (nombre.combinar) {
+        piloto = `${textoCelda(cruda[nombre.columnas[0]])} ${textoCelda(cruda[nombre.columnas[1]])}`.trim();
+      } else {
+        for (const c of nombre.columnas) {
+          piloto = textoCelda(cruda[c]);
+          if (piloto) break;
+        }
+      }
+    }
     let importe = NaN;
-    for (const clave of CLAVES_GENERICAS.importe) {
-      importe = normalizarImporte(f[clave]);
+    for (const c of importes) {
+      importe = normalizarImporte(cruda[c]);
       if (Number.isFinite(importe)) break;
     }
-    let fecha = '';
-    for (const clave of CLAVES_GENERICAS.fecha) {
-      fecha = normalizarFechaISO(f[clave]);
-      if (fecha) break;
-    }
-    out.push({ factura, piloto, importe, fecha });
+    const fechaISO = fecha === null ? '' : normalizarFechaISO(cruda[fecha]);
+    if (piloto) conNombre++;
+    if (Number.isFinite(importe)) conImporte++;
+    if (fechaISO) conFecha++;
+    out.push({ factura, piloto, importe, fecha: fechaISO });
   }
+
+  const avisos = [];
+  const sinDatos = (campo, nombres) => avisos.push(
+    `${etiqueta}: la columna de ${campo} (${nombres}) no tiene valores válidos en ninguna fila; esas filas se comparan como "DIFERENTE" en ${campo}.`);
+  const noExiste = (campo, ayuda) => avisos.push(
+    `${etiqueta}: no se encontró la columna de ${campo} (se esperaba algo como ${ayuda}); la comparación de ${campo} queda en "NO APLICA".`);
+
+  if (fecha === null) noExiste('fecha de pago', '"Fecha de Pago"');
+  else {
+    if (fechaPuntaje < 5) avisos.push(`${etiqueta}: no hay columna de fecha de pago; se usó "${nombreColumna(enc, fecha)}", que puede no ser la fecha de pago.`);
+    if (out.length && conFecha === 0) sinDatos('fecha', `"${nombreColumna(enc, fecha)}"`);
+  }
+  if (importes.length === 0) noExiste('importe', '"Importe"');
+  else if (out.length && conImporte === 0) sinDatos('importe', importes.map((c) => `"${nombreColumna(enc, c)}"`).join(', '));
+  if (!nombre) noExiste('nombre del piloto', '"Nombre del Piloto"');
+  else {
+    if (nombre.cliente) {
+      avisos.push(`${etiqueta}: no hay columna del nombre del piloto; se usó "${nombreColumna(enc, nombre.columnas[0])}" (nombre del cliente), la comparación de nombre puede no ser confiable.`);
+    }
+    if (out.length && conNombre === 0) sinDatos('nombre', nombre.columnas.map((c) => `"${nombreColumna(enc, c)}"`).join(', '));
+  }
+
+  const q = (c) => `"${nombreColumna(enc, c)}"`;
+  const partes = [
+    `factura = ${q(facturas[0])}`,
+    `fecha = ${fecha === null ? '(no encontrada)' : q(fecha)}`,
+    `importe = ${importes.length ? importes.map(q).join(' > ') : '(no encontrado)'}`,
+    `nombre = ${nombre ? nombre.columnas.map(q).join(nombre.combinar ? ' + ' : ' > ') : '(no encontrado)'}`
+  ];
+  out.advertencias = avisos;
+  out.mapeo = `${etiqueta}: ${partes.join(', ')}`;
+  out.columnas = { nombre: !!nombre, importe: importes.length > 0, fecha: fecha !== null };
+  return out;
+}
+
+/** Marca un resultado del esquema original con la descripcion de columnas usadas (sin avisos). */
+function conInfo(out, etiqueta, descripcion) {
+  out.advertencias = [];
+  out.mapeo = `${etiqueta}: ${descripcion}`;
+  out.columnas = { nombre: true, importe: true, fecha: true }; // esquema original: todas las columnas existen
   return out;
 }
 
@@ -410,12 +621,14 @@ function textoCelda(v) {
 
 /** Base AAV: Nro Factura, Piloto, Importe, Fecha de Pago. */
 export function parsearAav(entrada) {
-  const lectura = leerFilasConRespaldo(entrada, ETIQUETAS_ARCHIVO.aav, ['Nro Factura', 'Piloto', 'Importe', 'Fecha de Pago'], []);
-  if (!lectura.original) return registrosGenericos(lectura.filas);
+  const lectura = leerFilasConRespaldo(
+    entrada, ETIQUETAS_ARCHIVO.aav, ['Nro Factura', 'Piloto', 'Importe', 'Fecha de Pago'], [], '"Nro Factura"');
+  if (!lectura.original) return registrosGenericos(lectura.gen, ETIQUETAS_ARCHIVO.aav);
   const filas = lectura.filas;
   const out = [];
   for (const f of filas) {
-    const factura = normalizarNroFactura(col(f, 'Nro Factura'));
+    let factura = normalizarNroFactura(col(f, 'Nro Factura'));
+    if (!factura) factura = normalizarNroFactura(col(f, 'Nro Factura Electronica'));
     if (!factura) continue;
     out.push({
       factura,
@@ -424,7 +637,7 @@ export function parsearAav(entrada) {
       fecha: normalizarFechaISO(col(f, 'Fecha de Pago'))
     });
   }
-  return out;
+  return conInfo(out, ETIQUETAS_ARCHIVO.aav, 'factura = "Nro Factura", fecha = "Fecha de Pago", importe = "Importe", nombre = "Piloto"');
 }
 
 function esItem091(v) {
@@ -438,9 +651,10 @@ export function parsearCda(entrada) {
     entrada,
     ETIQUETAS_ARCHIVO.cda,
     ['PTO VTA', 'NUMERO', 'FECHA', 'RAZON SOCIAL', 'CAB/ITEM'],
-    [['NETO C/DESC', 'TOTAL S/DESC']]
+    [['NETO C/DESC', 'TOTAL S/DESC']],
+    '"Nro Factura" o las columnas "PTO VTA" + "NUMERO" + "CAB/ITEM"'
   );
-  if (!lectura.original) return registrosGenericos(lectura.filas); // formato simple: todas las filas valen
+  if (!lectura.original) return registrosGenericos(lectura.gen, ETIQUETAS_ARCHIVO.cda); // formato simple: todas las filas valen
   const filas = lectura.filas;
   const out = [];
   for (const f of filas) {
@@ -463,7 +677,8 @@ export function parsearCda(entrada) {
       fecha: normalizarFechaISO(col(f, 'FECHA'))
     });
   }
-  return out;
+  return conInfo(out, ETIQUETAS_ARCHIVO.cda,
+    'factura = "PTO VTA" + "NUMERO" (CAB/ITEM = 091), fecha = "FECHA", importe = "NETO C/DESC" > "TOTAL S/DESC", nombre = "RAZON SOCIAL"');
 }
 
 /** WEB: NumeroFactura, FechaPago, ValorUnitario (o TotalFacturado), Apellido, Nombre. */
@@ -472,9 +687,10 @@ export function parsearWeb(entrada) {
     entrada,
     ETIQUETAS_ARCHIVO.web,
     ['NumeroFactura', 'FechaPago', 'Apellido', 'Nombre'],
-    [['ValorUnitario', 'TotalFacturado']]
+    [['ValorUnitario', 'TotalFacturado']],
+    '"Numero de Factura"'
   );
-  if (!lectura.original) return registrosGenericos(lectura.filas);
+  if (!lectura.original) return registrosGenericos(lectura.gen, ETIQUETAS_ARCHIVO.web);
   const filas = lectura.filas;
   const out = [];
   for (const f of filas) {
@@ -489,7 +705,8 @@ export function parsearWeb(entrada) {
       fecha: normalizarFechaISO(col(f, 'FechaPago'))
     });
   }
-  return out;
+  return conInfo(out, ETIQUETAS_ARCHIVO.web,
+    'factura = "NumeroFactura", fecha = "FechaPago", importe = "ValorUnitario" > "TotalFacturado", nombre = "Apellido" + "Nombre"');
 }
 
 // ------------------------------------------------------------
@@ -522,6 +739,14 @@ function limpiarTexto(s) {
 export function compararFuentes(aav, cda, web, { modoInteligente = true } = {}) {
   const mapaCda = indexarPorFactura(cda || []);
   const mapaWeb = indexarPorFactura(web || []);
+  // Columnas existentes por archivo (un array plano sin .columnas se trata como si todas existieran)
+  const leerCols = (regs) => {
+    const c = (regs && regs.columnas) || {};
+    return { nombre: c.nombre !== false, importe: c.importe !== false, fecha: c.fecha !== false };
+  };
+  const colsAav = leerCols(aav);
+  const colsCda = leerCols(cda);
+  const colsWeb = leerCols(web);
   const normNombre = modoInteligente ? normalizarNombreTokens : nombreExacto;
   const kpis = {
     totalAav: 0, encontradas: 0, noEncontradas: 0,
@@ -537,8 +762,8 @@ export function compararFuentes(aav, cda, web, { modoInteligente = true } = {}) 
     const eC = mapaCda.get(a.factura);
     const eW = mapaWeb.get(a.factura);
     const fuentes = [];
-    if (eC) fuentes.push({ etq: 'CDA', ...eC });
-    if (eW) fuentes.push({ etq: 'WEB', ...eW });
+    if (eC) fuentes.push({ etq: 'CDA', cols: colsCda, ...eC });
+    if (eW) fuentes.push({ etq: 'WEB', cols: colsWeb, ...eW });
 
     const base = {
       factura: a.factura,
@@ -559,36 +784,49 @@ export function compararFuentes(aav, cda, web, { modoInteligente = true } = {}) 
     kpis.encontradas++;
 
     const nombreAav = normNombre(a.piloto);
-    const okNombre = fuentes.some((s) => nombreAav !== '' && normNombre(s.reg.piloto) === nombreAav);
-    const okImporte = fuentes.some((s) => Number.isFinite(a.importe) && Number.isFinite(s.reg.importe)
-      && Math.abs(a.importe - s.reg.importe) < 0.01);
-    const okFecha = fuentes.some((s) => a.fecha !== '' && s.reg.fecha === a.fecha);
+    // Columna AUSENTE: la fuente no participa en esa dimension; si falta en AAV o en todas las fuentes
+    // donde se encontro la factura, la dimension es NO APLICA. Celda VACIA con columna presente: DIFERENTE
+    // (un valor vacio nunca cuenta como igual).
+    const srcNombre = fuentes.filter((s) => s.cols.nombre);
+    const srcImporte = fuentes.filter((s) => s.cols.importe);
+    const srcFecha = fuentes.filter((s) => s.cols.fecha);
+    const aplicaNombre = colsAav.nombre && srcNombre.length > 0;
+    const aplicaImporte = colsAav.importe && srcImporte.length > 0;
+    const aplicaFecha = colsAav.fecha && srcFecha.length > 0;
+    const okNombre = aplicaNombre && nombreAav !== '' && srcNombre.some((s) => normNombre(s.reg.piloto) === nombreAav);
+    const okImporte = aplicaImporte && Number.isFinite(a.importe)
+      && srcImporte.some((s) => Number.isFinite(s.reg.importe) && Math.abs(a.importe - s.reg.importe) < 0.01);
+    const okFecha = aplicaFecha && !!a.fecha && srcFecha.some((s) => !!s.reg.fecha && s.reg.fecha === a.fecha);
+    const cod = (aplica, ok) => (aplica ? (ok ? 0 : 1) : 2);
 
     const detalle = [];
-    const lista = (titulo, valorAav, f) => `${titulo} AAV ${valorAav} / ${fuentes.map((s) => `${s.etq} ${f(s.reg)}`).join(' / ')}`;
-    if (!okNombre) detalle.push(lista('Nombre', a.piloto || '?', (r) => r.piloto || '?'));
-    if (!okImporte) detalle.push(lista('Importe', fmtImporte(a.importe), (r) => fmtImporte(r.importe)));
-    if (!okFecha) detalle.push(lista('Fecha', a.fecha || '?', (r) => r.fecha || '?'));
+    const lista = (titulo, valorAav, srcs, f) => `${titulo} AAV ${valorAav} / ${srcs.map((s) => `${s.etq} ${f(s.reg)}`).join(' / ')}`;
+    if (aplicaNombre && !okNombre) detalle.push(lista('Nombre', a.piloto || '?', srcNombre, (r) => r.piloto || '?'));
+    if (aplicaImporte && !okImporte) detalle.push(lista('Importe', fmtImporte(a.importe), srcImporte, (r) => fmtImporte(r.importe)));
+    if (aplicaFecha && !okFecha) detalle.push(lista('Fecha', a.fecha || '?', srcFecha, (r) => r.fecha || '?'));
     fuentes.forEach((s) => { if (s.duplicada) detalle.push(`${s.etq} duplicada`); });
 
     const codOrigen = (eC ? 1 : 0) + (eW ? 2 : 0);
+    const codNombre = cod(aplicaNombre, okNombre);
+    const codImporte = cod(aplicaImporte, okImporte);
+    const codFecha = cod(aplicaFecha, okFecha);
     const r = {
       ...base,
       codEstado: 0,
-      codNombre: okNombre ? 0 : 1,
-      codImporte: okImporte ? 0 : 1,
-      codFecha: okFecha ? 0 : 1,
+      codNombre,
+      codImporte,
+      codFecha,
       codOrigen,
       estado: TEXTO_ESTADO[0],
-      nombre: TEXTO_NOMBRE[okNombre ? 0 : 1],
-      importe: TEXTO_IMPORTE[okImporte ? 0 : 1],
-      fecha: TEXTO_FECHA[okFecha ? 0 : 1],
+      nombre: TEXTO_NOMBRE[codNombre],
+      importe: TEXTO_IMPORTE[codImporte],
+      fecha: TEXTO_FECHA[codFecha],
       origen: TEXTO_ORIGEN[codOrigen],
       detalle: limpiarTexto(detalle.join(' | '))
     };
-    if (okNombre) kpis.nombreIgual++; else kpis.nombreDiferente++;
-    if (okImporte) kpis.importeCorrecto++; else kpis.importeDiferente++;
-    if (okFecha) kpis.fechaIgual++; else kpis.fechaDiferente++;
+    if (aplicaNombre) { if (okNombre) kpis.nombreIgual++; else kpis.nombreDiferente++; }
+    if (aplicaImporte) { if (okImporte) kpis.importeCorrecto++; else kpis.importeDiferente++; }
+    if (aplicaFecha) { if (okFecha) kpis.fechaIgual++; else kpis.fechaDiferente++; }
     resultados.push(r);
   }
   return { resultados, kpis };
@@ -614,7 +852,16 @@ export async function ejecutarComparacion({ aav, cda, web, leerXlsx, modoIntelig
   const regsCda = parsearCda(mCda);
   const regsWeb = parsearWeb(mWeb);
   if (regsAav.length === 0) throw new Error('Archivo Base AAV: no contiene filas con número de factura.');
-  return compararFuentes(regsAav, regsCda, regsWeb, { modoInteligente });
+  const advertencias = [];
+  const mapeos = [];
+  [['aav', regsAav], ['cda', regsCda], ['web', regsWeb]].forEach(([clave, regs]) => {
+    if (regs.mapeo) mapeos.push(regs.mapeo);
+    (regs.advertencias || []).forEach((a) => advertencias.push(a));
+    if (clave !== 'aav' && regs.length === 0) {
+      advertencias.push(`${ETIQUETAS_ARCHIVO[clave]}: no se encontraron filas con número de factura; ninguna factura de la Base AAV puede encontrarse ahí.`);
+    }
+  });
+  return { ...compararFuentes(regsAav, regsCda, regsWeb, { modoInteligente }), advertencias, mapeos };
 }
 
 // ------------------------------------------------------------
@@ -809,9 +1056,9 @@ export function calcularKpisDesdeResultados(resultados) {
     kpis.totalAav++;
     if (r.codEstado === 1) { kpis.noEncontradas++; continue; }
     kpis.encontradas++;
-    if (r.codNombre === 0) kpis.nombreIgual++; else kpis.nombreDiferente++;
-    if (r.codImporte === 0) kpis.importeCorrecto++; else kpis.importeDiferente++;
-    if (r.codFecha === 0) kpis.fechaIgual++; else kpis.fechaDiferente++;
+    if (r.codNombre === 0) kpis.nombreIgual++; else if (r.codNombre === 1) kpis.nombreDiferente++;
+    if (r.codImporte === 0) kpis.importeCorrecto++; else if (r.codImporte === 1) kpis.importeDiferente++;
+    if (r.codFecha === 0) kpis.fechaIgual++; else if (r.codFecha === 1) kpis.fechaDiferente++;
   }
   return kpis;
 }
@@ -845,9 +1092,7 @@ export function parsearInformeExportado(entrada) {
     if (codEstado === 1 && (codNombre !== 2 || codImporte !== 2 || codFecha !== 2)) {
       throw new Error(`Fila ${n}: una factura no encontrada no puede tener comparaciones.`);
     }
-    if (codEstado === 0 && (codNombre === 2 || codImporte === 2 || codFecha === 2)) {
-      throw new Error(`Fila ${n}: una factura encontrada debe tener las 3 comparaciones.`);
-    }
+    // Una factura encontrada puede tener NO APLICA en una comparacion (dato ausente en los archivos).
     // DETALLE / ORIGEN = "ORIGEN - detalle" | "ORIGEN" | "detalle" (ver detalleOrigen).
     let origenDetalle = limpiarTexto(quitarApostrofe(col(f, 'DETALLE / ORIGEN')));
     let codOrigen = 0;
@@ -901,7 +1146,7 @@ export default {
   MAX_FILAS_IMPORTACION,
   normalizarEncabezado, normalizarNroFactura, normalizarFechaISO, normalizarImporte, normalizarNombreTokens,
   decodificarTexto, parsearCSV, parsearTablasHTML, leerArchivoComoMatrices,
-  parsearAav, parsearCda, parsearWeb, compararFuentes, ejecutarComparacion,
+  tokensEncabezado, parsearAav, parsearCda, parsearWeb, compararFuentes, ejecutarComparacion,
   esFilaConProblema, resultadoAFila, expandirFila, construirDocumentoComparativa,
   neutralizarFormula, escaparHtml, detalleOrigen, filaExportable, claseCelda, generarCSV, generarXLS,
   LIMITE_ARCHIVO_BYTES, LIMITE_DOC_BYTES, TOPE_HISTORIAL, FORMATO_DOC, SEP

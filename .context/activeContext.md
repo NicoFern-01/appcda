@@ -2,6 +2,16 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 21/12/2026 (r): Función control AAV — encabezados por palabras + columna ausente vs celda vacía
+- Facturas de solo ceros se descartan (`normalizarNroFactura` -> ''): CDA ordenado pasó de 1.048.575 a 1.082 registros.
+- Columna AUSENTE en el archivo -> "NO APLICA"; celda VACÍA con columna presente -> "DIFERENTE". Los parsers adjuntan `.columnas={nombre,importe,fecha}` (por `conInfo`/`registrosGenericos`); `compararFuentes` los lee (arrays planos: todo true). KPIs cuentan solo los aplicables. Texto de aviso `sinDatos`: filas comparadas como "DIFERENTE"; `noExiste`: columna "NO APLICA".
+- Tests: control-aav + encabezados (a)-(w) = 46 ok. Test (g) de control-aav.spec.js modificado (AAV sin 'Nro Factura' en vez de sin 'Importe', mismas aserciones) por la regla "solo la factura es obligatoria"; test (c) de encabezados pasa `w` directo para conservar `.columnas`.
+- Validado con los 6 archivos reales (solo KPIs). Carga del CDA xlsx de 10 MB ≈ 20 s.
+- (antes) 
+- Bug: WEB real daba "faltan columnas: NumeroFactura, FechaPago, Apellido, Nombre". Ahora, si falla el esquema original, `controlAavService.js` usa un motor por tokens (`tokensEncabezado`, `mapearEncabezado`, `analizarGenerico`, `registrosGenericos`): solo la factura es obligatoria (error con lista de columnas halladas); fecha/importe/nombre faltantes -> aviso y comparación NO APLICA (`compararFuentes` ajustado; `parsearInformeExportado` ya acepta NO APLICA en facturas encontradas). Los parsers devuelven arrays con `.advertencias` y `.mapeo`; `ejecutarComparacion` devuelve además `advertencias` y `mapeos`; app.js los muestra en `#aav-avisos` (index.html). AAV original: si 'Nro Factura' vacía usa 'Nro Factura Electronica'. `normalizarNroFactura` acepta '6,5E+10' y '123.0'. `leerXlsxParaAav` recorta hojas hasta la última celda con dato.
+- Archivos: src/services/controlAavService.js, app.js, index.html, tests/control-aav.spec.js (test (g): ahora sin columna de factura en vez de sin Importe), tests/control-aav-encabezados.spec.js (nuevo).
+- Pendiente: correr la suite.
+
 ## Sesión 20/12/2026 (q): menú hamburguesa móvil + fix de rotación — suite 205 ok / 2 omitidas
 - Menú hamburguesa (≤768px): `#btn-menu-movil` (3 rayas con CSS), drawer `#menu-movil-panel` fijo con overlay, `src/services/menuMovil.js` (abrir/cerrar, Escape, foco, scroll lock, cierre al elegir hoja y al pasar a escritorio), tabla "Gasto acumulado mes a mes" con scroll horizontal, leyenda de las dona en 'bottom' en móvil (app.js). Tests: tests/menu-movil.spec.js. Deploy 19ff1bf.
 - Bug de rotación: en horizontal un iPhone Pro mide 874px (>768 → layout escritorio, panel `display:contents`); al volver a vertical la transición se pisaba y el panel quedaba visible sin estar abierto. Fix: clase `menu-movil-sin-anim` 150 ms en cada cambio de matchMedia (menuMovil.js + styles.css). Test: tests/menu-movil-rotacion.spec.js.
