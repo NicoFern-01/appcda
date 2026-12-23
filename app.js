@@ -158,6 +158,47 @@ window.establecerPeriodoDashboard = (arr) => {
 // Flag para evitar re-renderizar el dashboard si no cambiaron los datos
 let dashboardDirty = true;
 
+// ---- Dashboard interactivo (solo memoria: no se persiste ni toca Firebase) ----
+// Filtros cruzados por clic en los gráficos: categoria = nombre, concepto = nombre, competenciaId = id.
+let dashboardFiltros = { categoria: null, concepto: null, competenciaId: null };
+// Comparación de la evolución: 'none' | 'yoy' (mismo período del año anterior).
+let dashboardComparar = 'none';
+let dashboardDetalleAbierto = false;
+let dashboardEscapeRegistrado = false;
+const ETIQUETAS_FILTRO_DASHBOARD = { categoria: 'Categoría', concepto: 'Concepto', competenciaId: 'Competencia' };
+
+function _claveFiltroDashboard(tipo) {
+    return tipo === 'competencia' ? 'competenciaId' : tipo;
+}
+/** Activa el filtro; si ya estaba activo con el mismo valor, lo quita. Re-renderiza. */
+window.dashboardAlternarFiltro = (tipo, valor) => {
+    const k = _claveFiltroDashboard(tipo);
+    if (!(k in dashboardFiltros)) return Promise.resolve();
+    const nuevo = k === 'competenciaId' ? Number(valor) : valor;
+    dashboardFiltros = { ...dashboardFiltros, [k]: dashboardFiltros[k] === nuevo ? null : nuevo };
+    dashboardDirty = true;
+    return renderDashboard();
+};
+window.dashboardQuitarFiltro = (tipo) => {
+    const k = _claveFiltroDashboard(tipo);
+    if (!(k in dashboardFiltros)) return Promise.resolve();
+    dashboardFiltros = { ...dashboardFiltros, [k]: null };
+    dashboardDirty = true;
+    return renderDashboard();
+};
+window.dashboardLimpiarFiltros = () => {
+    dashboardFiltros = { categoria: null, concepto: null, competenciaId: null };
+    dashboardDirty = true;
+    return renderDashboard();
+};
+window.dashboardFiltrosActivos = () => ({ ...dashboardFiltros });
+function establecerCompararDashboard(valor) {
+    dashboardComparar = valor === 'yoy' ? 'yoy' : 'none';
+    dashboardDirty = true;
+    return renderDashboard();
+}
+window.establecerCompararDashboard = establecerCompararDashboard;
+
 const views = ['dashboard', 'calendario', 'designaciones-personal', 'competencias', 'gastos', 'carga-detallada', 'personal-competencia', 'inventario', 'articulos', 'movimientos-inventario', 'categorias-inventario', 'entregas-inventario', 'staff', 'estadisticas-personal', 'pilotos', 'listado-pilotos', 'penalidades', 'alojamiento', 'categorias-circuitos', 'configuracion'];
 
 // ==================== RENDERIZADO ASÍNCRONO DE LA INTERFAZ ====================
@@ -617,8 +658,18 @@ async function renderDashboard() {
     const mesSel = modoMes ? infoPeriodo.mes : null;
     const resumenPeriodo = periodoMod.resumenSeleccion(infoPeriodo.claves);
 
-    // Datos ya filtrados por período: son la única fuente de los gráficos.
-    const movsPeriodo = DD.filtrarMovimientos(movimientos, infoPeriodo.claves);
+    // ============ FILTROS CRUZADOS (clic en los gráficos) ============
+    // Sin filtros activos aplicarFiltros devuelve el mismo array: todo queda idéntico a antes.
+    // Cada gráfico "origen" ignora su propio filtro para poder cambiar la selección.
+    const ctxFiltros = { categorias, competencias, conceptos };
+    const filtros = dashboardFiltros;
+    const hayFiltros = DD.hayFiltros(filtros);
+    const movsFilt = DD.aplicarFiltros(movimientos, filtros, ctxFiltros);
+
+    // Datos ya filtrados por período (y por filtros cruzados): fuente de KPIs, evolución y acumulado.
+    const movsPeriodo = DD.filtrarMovimientos(movsFilt, infoPeriodo.claves);
+    const movsPeriodoCat = DD.filtrarMovimientos(DD.aplicarFiltros(movimientos, filtros, ctxFiltros, { ignorar: ['categoria'] }), infoPeriodo.claves);
+    const movsPeriodoConc = DD.filtrarMovimientos(DD.aplicarFiltros(movimientos, filtros, ctxFiltros, { ignorar: ['concepto'] }), infoPeriodo.claves);
 
     const tituloPeriodo = DD.tituloPeriodo(infoPeriodo, infoPeriodo.claves);
     const etiquetaTotal = document.getElementById('stat-gasto-total-label');
@@ -641,7 +692,7 @@ async function renderDashboard() {
 
     // Serie mes a mes con acumulado y variación: es la fuente del detalle fijo de la tarjeta.
     const etiquetasAcumConAnio = modoMulti;
-    dashboardAcumuladoMensual = DD.acumuladoMensual(movimientos, clavesAcum, { primeraFilaSinPrevio: !modoMulti })
+    dashboardAcumuladoMensual = DD.acumuladoMensual(movsFilt, clavesAcum, { primeraFilaSinPrevio: !modoMulti })
         .map(f => ({ ...f, etiqueta: etiquetasAcumConAnio ? DD.etiquetaMesLarga(f.clave) : MESES_DASHBOARD[f.mes - 1] }));
     dashboardAcumuladoAnio = modoMulti ? resumenPeriodo : anioAcum;
     dashboardAcumuladoMulti = modoMulti;
@@ -670,91 +721,7 @@ async function renderDashboard() {
         }
     }
 
-    // ============ VARIACIÓN % (en la tarjeta de Gasto Total) ============
-    // Un mes aislado: contra el mes inmediato anterior del mismo año.
-    // Período múltiple: contra el mismo período del año anterior (cada mes -12).
-    // Un año completo: sin variación (como siempre).
-    const elVariacion = document.getElementById('stat-gasto-variacion');
-    if (elVariacion) {
-        elVariacion.classList.remove('is-up', 'is-down');
-        const pintarVariacion = (variacion, sufijo) => {
-            const signo = variacion > 0 ? '+' : (variacion < 0 ? '' : '');
-            const signoGlifo = variacion > 0 ? '▲' : (variacion < 0 ? '▼' : '=');
-            elVariacion.textContent = `${signoGlifo} ${signo}${variacion.toFixed(1)}% vs ${sufijo}`;
-            if (variacion > 0) elVariacion.classList.add('is-up');
-            else if (variacion < 0) elVariacion.classList.add('is-down');
-        };
-        if (modoAnio) {
-            elVariacion.textContent = 'Elegí un mes para ver la variación';
-        } else if (modoMes) {
-            const v = DD.variacionContraMesAnterior(movimientos, anioSel, mesSel);
-            const mesActual = v.actual;
-            const mesPrevio = v.previo;
-            if (mesPrevio === null) {
-                elVariacion.textContent = 'Sin mes previo para comparar';
-            } else if (mesPrevio === 0) {
-                elVariacion.textContent = mesActual > 0 ? 'Sin base de comparación' : '—';
-            } else {
-                pintarVariacion(v.porcentaje, MESES_DASHBOARD[mesSel - 2]);
-            }
-        } else if (infoPeriodo.todos) {
-            elVariacion.textContent = 'Elegí un período para comparar con el año anterior';
-        } else {
-            const v = DD.variacionInteranual(movimientos, infoPeriodo.claves);
-            if (!v.hayDatosPrevios) {
-                elVariacion.textContent = 'Sin datos del período previo';
-            } else if (v.previo === 0) {
-                elVariacion.textContent = v.actual > 0 ? 'Sin base de comparación' : '—';
-            } else {
-                pintarVariacion(v.porcentaje, 'mismo período del año anterior');
-            }
-        }
-    }
-
-    // ============ TOTAL GENERAL: Sumar gastos simples + detallados ============
-    const totalGasto = DD.totalMovimientos(movsPeriodo);
-    document.getElementById('stat-gasto-total').innerText = formatearMoneda(totalGasto);
-    document.getElementById('stat-competencias-count').innerText = competencias.length;
-    document.getElementById('stat-staff-count').innerText = staff.length;
-
-    // ============ GASTOS POR CATEGORÍA (deportiva) ============
-    // Reglas en dashboardDatosService.porCategoria (simples por categoriaId; detallados por
-    // rendición → competencia → categoriasIds, repartidos en partes iguales).
-    const catEntradas = DD.porCategoria(movsPeriodo, { categorias, competencias });
-
-    if (chartCategoriasInstance) chartCategoriasInstance.destroy();
-    const catKeys = catEntradas.map(e => e[0]);
-    const catVals = catEntradas.map(e => e[1]);
-    chartCategoriasInstance = new Chart(document.getElementById('chart-categorias').getContext('2d'), {
-        type: 'doughnut',
-        data: {
-            labels: catKeys.length > 0 ? catKeys : ['Sin Gastos'],
-            datasets: [{
-                data: catKeys.length > 0 ? catVals : [0],
-                // Un color por categoría (matiz distinto, no variaciones de un azul).
-                backgroundColor: paletaGraficos(catKeys.length || 1),
-                borderWidth: 2,
-                // Borde de cada sector = color de la tarjeta del tema activo:
-                // en oscuro separa sobre fondo oscuro, en claro sobre fondo claro.
-                borderColor: cssVar('--bg-card'),
-                hoverOffset: 6
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            cutout: '62%',
-            plugins: {
-                // Punto circular en la leyenda: el color del punto es el mismo
-                // que el del sector, así se cruzan sin leer dos veces.
-                // En pantallas angostas la leyenda va abajo para que los nombres largos no se corten.
-                legend: { position: window.innerWidth <= 768 ? 'bottom' : 'right', labels: { color: cssVar('--text-secondary'), usePointStyle: true, pointStyle: 'circle', boxWidth: 8, padding: window.innerWidth <= 768 ? 10 : 14, font: { family: 'Outfit' } } },
-                tooltip: { callbacks: { label: (ctx) => ` $${ctx.raw.toLocaleString()}` } }
-            }
-        }
-    });
-
-    // ============ EVOLUCIÓN MENSUAL / ANUAL ============
+    // ============ INTERVALO DE LA EVOLUCIÓN ============
     const intervalEl = document.getElementById('dashboard-gastos-interval');
     // Cuando hay un mes elegido, la evolución pasa a ser DIARIA dentro de ese
     // mes (el detalle que pide el filtro). El select refleja ese estado.
@@ -774,6 +741,118 @@ async function renderDashboard() {
     if (mesSel !== null && intervalEl) intervalEl.value = 'daily';
     const interval = intervalEl ? intervalEl.value : 'monthly';
 
+    // Comparación con el mismo período del año anterior: solo con evolución mensual.
+    const compararPedido = dashboardComparar === 'yoy';
+    const compararActivo = compararPedido && interval === 'monthly';
+    const selComparar = document.getElementById('dashboard-comparar');
+    if (selComparar) selComparar.value = dashboardComparar;
+    const avisoComparar = document.getElementById('dashboard-comparar-aviso');
+    if (avisoComparar) {
+        const ignorada = compararPedido && !compararActivo;
+        avisoComparar.hidden = !ignorada;
+        avisoComparar.textContent = ignorada ? 'La comparación solo aplica a la evolución mensual: se ignora en la vista diaria o anual.' : '';
+    }
+
+    // ============ VARIACIÓN % (en la tarjeta de Gasto Total) ============
+    // Un mes aislado: contra el mes inmediato anterior del mismo año.
+    // Período múltiple: contra el mismo período del año anterior (cada mes -12).
+    // Un año completo: sin variación (como siempre).
+    const elVariacion = document.getElementById('stat-gasto-variacion');
+    if (elVariacion) {
+        elVariacion.classList.remove('is-up', 'is-down');
+        const pintarVariacion = (variacion, sufijo) => {
+            const signo = variacion > 0 ? '+' : (variacion < 0 ? '' : '');
+            const signoGlifo = variacion > 0 ? '▲' : (variacion < 0 ? '▼' : '=');
+            elVariacion.textContent = `${signoGlifo} ${signo}${variacion.toFixed(1)}% vs ${sufijo}`;
+            if (variacion > 0) elVariacion.classList.add('is-up');
+            else if (variacion < 0) elVariacion.classList.add('is-down');
+        };
+        // Con la comparación activa (y un período concreto) siempre se compara contra el año anterior.
+        const forzarInteranual = compararActivo && !infoPeriodo.todos;
+        if (modoAnio && !forzarInteranual) {
+            elVariacion.textContent = 'Elegí un mes para ver la variación';
+        } else if (modoMes && !forzarInteranual) {
+            const v = DD.variacionContraMesAnterior(movsFilt, anioSel, mesSel);
+            const mesActual = v.actual;
+            const mesPrevio = v.previo;
+            if (mesPrevio === null) {
+                elVariacion.textContent = 'Sin mes previo para comparar';
+            } else if (mesPrevio === 0) {
+                elVariacion.textContent = mesActual > 0 ? 'Sin base de comparación' : '—';
+            } else {
+                pintarVariacion(v.porcentaje, MESES_DASHBOARD[mesSel - 2]);
+            }
+        } else if (infoPeriodo.todos) {
+            elVariacion.textContent = 'Elegí un período para comparar con el año anterior';
+        } else {
+            const v = DD.variacionInteranual(movsFilt, infoPeriodo.claves);
+            if (!v.hayDatosPrevios) {
+                elVariacion.textContent = 'Sin datos del período previo';
+            } else if (v.previo === 0) {
+                elVariacion.textContent = v.actual > 0 ? 'Sin base de comparación' : '—';
+            } else {
+                pintarVariacion(v.porcentaje, 'mismo período del año anterior');
+            }
+        }
+    }
+
+    // ============ TOTAL GENERAL: Sumar gastos simples + detallados ============
+    const totalGasto = DD.totalMovimientos(movsPeriodo);
+    document.getElementById('stat-gasto-total').innerText = formatearMoneda(totalGasto);
+    document.getElementById('stat-competencias-count').innerText = competencias.length;
+    document.getElementById('stat-staff-count').innerText = staff.length;
+
+    // ============ GASTOS POR CATEGORÍA (deportiva) ============
+    // Reglas en dashboardDatosService.porCategoria (simples por categoriaId; detallados por
+    // rendición → competencia → categoriasIds, repartidos en partes iguales).
+    // El gráfico ignora SU propio filtro (movsPeriodoCat): sigue mostrando todas las categorías
+    // y resalta la elegida.
+    const catEntradas = DD.porCategoria(movsPeriodoCat, { categorias, competencias });
+
+    if (chartCategoriasInstance) chartCategoriasInstance.destroy();
+    const catKeys = catEntradas.map(e => e[0]);
+    const catVals = catEntradas.map(e => e[1]);
+    const catColores = _resaltarColoresDashboard(paletaGraficos(catKeys.length || 1), catKeys, filtros.categoria);
+    chartCategoriasInstance = new Chart(document.getElementById('chart-categorias').getContext('2d'), {
+        type: 'doughnut',
+        data: {
+            labels: catKeys.length > 0 ? catKeys : ['Sin Gastos'],
+            datasets: [{
+                data: catKeys.length > 0 ? catVals : [0],
+                // Un color por categoría (matiz distinto, no variaciones de un azul).
+                backgroundColor: catColores,
+                // Porción activa levemente separada (solo con filtro de categoría).
+                ...(catKeys.includes(filtros.categoria) ? { offset: catKeys.map(k => (k === filtros.categoria ? 12 : 0)) } : {}),
+                borderWidth: 2,
+                // Borde de cada sector = color de la tarjeta del tema activo:
+                // en oscuro separa sobre fondo oscuro, en claro sobre fondo claro.
+                borderColor: cssVar('--bg-card'),
+                hoverOffset: 6
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: '62%',
+            // Clic en una porción = filtrar por esa categoría (otro clic en la misma lo quita).
+            onClick: (_evt, elements) => {
+                if (!elements || elements.length === 0 || catKeys.length === 0) return;
+                window.dashboardAlternarFiltro('categoria', catKeys[elements[0].index]);
+            },
+            onHover: (evt, elements) => _cursorGraficoDashboard(evt, elements && elements.length > 0 && catKeys.length > 0),
+            plugins: {
+                // Punto circular en la leyenda: el color del punto es el mismo
+                // que el del sector, así se cruzan sin leer dos veces.
+                // En pantallas angostas la leyenda va abajo para que los nombres largos no se corten.
+                legend: { position: window.innerWidth <= 768 ? 'bottom' : 'right', labels: { color: cssVar('--text-secondary'), usePointStyle: true, pointStyle: 'circle', boxWidth: 8, padding: window.innerWidth <= 768 ? 10 : 14, font: { family: 'Outfit' } } },
+                tooltip: { callbacks: { label: (ctx) => ` $${ctx.raw.toLocaleString()}` } }
+            }
+        }
+    });
+    _pintarListaFiltroDashboard('dash-cat-filtro-botones', 'categoria', catEntradas, filtros.categoria);
+
+    // ============ EVOLUCIÓN MENSUAL / ANUAL ============
+    // (el intervalo se resuelve más arriba, antes de los KPI, porque la comparación depende de él)
     let labels = [];
     let dataPoints = [];
     let etiquetaSerie = 'Gastos Mensuales';
@@ -811,15 +890,16 @@ async function renderDashboard() {
         detalleGastos,
         conceptos,
         rendiciones,
-        fechaDeDetalle
+        fechaDeDetalle,
+        // Movimientos con los filtros cruzados aplicados (todos los períodos): el drill-down los respeta.
+        movs: movsFilt,
+        // Movimientos del período + filtros: fuente de la tabla de detalle.
+        movsDetalle: movsPeriodo,
+        competencias,
+        categorias
     };
 
-    if (chartMensualInstance) chartMensualInstance.destroy();
-    chartMensualInstance = new Chart(document.getElementById('chart-mensual').getContext('2d'), {
-        type: 'line',
-        data: {
-            labels: labels,
-            datasets: [{
+    const datasetsMensual = [{
                 label: etiquetaSerie,
                 data: dataPoints,
                 borderColor: cssVar('--accent-blue'),
@@ -842,15 +922,41 @@ async function renderDashboard() {
                         return actual < previo ? COLOR_VARIACION_BAJA : COLOR_VARIACION_SUBIDA;
                     }
                 }
-            }]
-        },
-        options: chartLineOptions(),
-        // DRILL-DOWN: clic sobre un punto → detalle de los registros de ese día/mes.
-        onClick: (_evt, elements) => {
-            if (!elements || elements.length === 0) return;
-            const idx = elements[0].index;
-            _renderDrillDownDashboard(idx);
-        }
+            }];
+
+    // Comparación: mismos meses desplazados -12, con los mismos filtros cruzados (punteado, sin relleno).
+    if (compararActivo && clavesSerie) {
+        datasetsMensual.push({
+            label: 'Año anterior',
+            data: DD.serieMensual(movsFilt, clavesSerie.map(k => DD.desplazarClave(k, -12))),
+            borderColor: cssVar('--text-secondary'),
+            backgroundColor: 'transparent',
+            borderDash: [6, 4],
+            fill: false,
+            tension: 0.3,
+            borderWidth: 2,
+            pointRadius: 3,
+            pointBackgroundColor: cssVar('--text-secondary'),
+            pointBorderColor: cssVar('--bg-card')
+        });
+    }
+
+    const opcionesMensual = chartLineOptions();
+    if (compararActivo) {
+        opcionesMensual.plugins.legend = { display: true, labels: { color: cssVar('--text-secondary'), usePointStyle: true, font: { family: 'Outfit' } } };
+    }
+    // DRILL-DOWN: clic sobre un punto → detalle de los registros de ese día/mes.
+    opcionesMensual.onClick = (_evt, elements) => {
+        if (!elements || elements.length === 0) return;
+        const idx = elements[0].index;
+        _renderDrillDownDashboard(idx);
+    };
+
+    if (chartMensualInstance) chartMensualInstance.destroy();
+    chartMensualInstance = new Chart(document.getElementById('chart-mensual').getContext('2d'), {
+        type: 'line',
+        data: { labels: labels, datasets: datasetsMensual },
+        options: opcionesMensual
     });
 
     // ============ GASTOS POR CONCEPTO ============
@@ -858,7 +964,10 @@ async function renderDashboard() {
     // Gastos detallados: usan d.conceptoId → conceptos.nombre
     // Top 5 estricto, ordenado de mayor a menor (el objetivo es leer rápido qué
     // conceptos dominan el costo del período). Reglas en dashboardDatosService.porConcepto.
-    const top = DD.porConcepto(movsPeriodo, conceptos, 5);
+    // El gráfico ignora SU propio filtro (movsPeriodoConc): sigue mostrando el top y resalta el elegido.
+    const top = DD.porConcepto(movsPeriodoConc, conceptos, 5);
+    const concEtiquetas = top.map(c => c[0]).reverse();
+    const concColores = _resaltarColoresDashboard(paletaGraficos(top.length || 1), concEtiquetas, filtros.concepto);
 
     if (chartConceptoInstance) chartConceptoInstance.destroy();
     chartConceptoInstance = new Chart(document.getElementById('chart-concepto').getContext('2d'), {
@@ -866,13 +975,13 @@ async function renderDashboard() {
         data: {
             // Chart.js dibuja el 1º índice abajo: se invierte el orden para que
             // el mayor gasto quede arriba.
-            labels: top.length > 0 ? top.map(c => c[0]).reverse() : ['Sin Gastos'],
+            labels: top.length > 0 ? concEtiquetas : ['Sin Gastos'],
             datasets: [{
                 label: 'Gasto',
                 data: top.length > 0 ? top.map(c => c[1]).reverse() : [0],
                 // Cada concepto con su propio color: el degradado monocromo
                 // anterior volvía indistinguibles las barras contiguas.
-                backgroundColor: paletaGraficos(top.length || 1),
+                backgroundColor: concColores,
                 hoverBackgroundColor: cssVar('--text-primary'),
                 borderRadius: 6,
                 borderSkipped: false,
@@ -883,6 +992,12 @@ async function renderDashboard() {
             indexAxis: 'y',
             responsive: true,
             maintainAspectRatio: false,
+            // Clic en una barra = filtrar por ese concepto (otro clic en la misma lo quita).
+            onClick: (_evt, elements) => {
+                if (!elements || elements.length === 0 || top.length === 0) return;
+                window.dashboardAlternarFiltro('concepto', concEtiquetas[elements[0].index]);
+            },
+            onHover: (evt, elements) => _cursorGraficoDashboard(evt, elements && elements.length > 0 && top.length > 0),
             plugins: {
                 legend: { display: false },
                 tooltip: { callbacks: { label: (ctx) => ` ${formatearMoneda(Number(ctx.raw))}` } }
@@ -900,6 +1015,15 @@ async function renderDashboard() {
         }
     });
 
+    // Lista accesible (teclado / móvil) equivalente al clic sobre las barras.
+    _pintarListaFiltroDashboard('dash-conc-filtro-botones', 'concepto', top, filtros.concepto);
+
+    // Chips de filtros activos, estado vacío y tabla de detalle (si estaba abierta).
+    _pintarChipsDashboard(filtros, competencias);
+    const elVacio = document.getElementById('dash-vacio-filtros');
+    if (elVacio) elVacio.hidden = !(hayFiltros && movsPeriodo.length === 0);
+    if (dashboardDetalleAbierto) _pintarDetalleDashboard();
+
     // Cada vez que se re-renderiza el dashboard, el desglose anterior deja de
     // corresponder al período mostrado: se oculta para no mostrar datos rancios.
     _ocultarDrillDownDashboard();
@@ -907,6 +1031,209 @@ async function renderDashboard() {
     // El detalle mes a mes del acumulado es FIJO: se repinta en cada render
     // para que siempre coincida con el año/mes seleccionado.
     _pintarDetalleAcumuladoDashboard();
+}
+
+// ==================== DASHBOARD INTERACTIVO: auxiliares ====================
+
+/** Color atenuado (porciones/barras no elegidas): hex #rrggbb + canal alfa. */
+function _atenuarColorDashboard(color) {
+    return /^#[0-9a-f]{6}$/i.test(String(color)) ? `${color}40` : color;
+}
+
+/** Con una selección activa, atenúa los colores de todo lo que no es la selección. */
+function _resaltarColoresDashboard(colores, claves, activa) {
+    if (activa === null || activa === undefined || !claves.includes(activa)) return colores;
+    return colores.map((c, i) => (claves[i] === activa ? c : _atenuarColorDashboard(c)));
+}
+
+function _cursorGraficoDashboard(evt, sobre) {
+    const t = evt && evt.native && evt.native.target;
+    if (t && t.style) t.style.cursor = sobre ? 'pointer' : 'default';
+}
+
+/** Lista de botones (alternativa por teclado/táctil al clic sobre el gráfico). entradas = [[nombre, monto], ...]. */
+function _pintarListaFiltroDashboard(idContenedor, tipo, entradas, activo) {
+    const cont = document.getElementById(idContenedor);
+    if (!cont) return;
+    // Si el foco estaba en un botón de la lista, se devuelve al mismo ítem tras repintar.
+    const enFoco = cont.contains(document.activeElement) ? document.activeElement.dataset.clave : null;
+    cont.replaceChildren();
+    if (!entradas || entradas.length === 0) {
+        const p = document.createElement('p');
+        p.className = 'periodo-vacio';
+        p.textContent = 'Sin datos para filtrar en este período.';
+        cont.appendChild(p);
+        return;
+    }
+    entradas.forEach(([nombre, monto]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'dash-filtro-item';
+        b.dataset.clave = String(nombre);
+        b.setAttribute('aria-pressed', String(nombre === activo));
+        b.textContent = `${nombre} — ${formatearMoneda(monto)}`;
+        b.addEventListener('click', () => window.dashboardAlternarFiltro(tipo, nombre));
+        cont.appendChild(b);
+        if (enFoco !== null && enFoco === String(nombre)) b.focus();
+    });
+}
+
+/** Chips de filtros activos (nombre resuelto, escapado por textContent) + "Limpiar filtros". */
+function _pintarChipsDashboard(filtros, competencias) {
+    const cont = document.getElementById('dash-filtros-chips');
+    if (!cont) return;
+    const tenia = cont.contains(document.activeElement);
+    const activos = [];
+    if (filtros.categoria !== null && filtros.categoria !== undefined) activos.push(['categoria', String(filtros.categoria)]);
+    if (filtros.concepto !== null && filtros.concepto !== undefined) activos.push(['concepto', String(filtros.concepto)]);
+    if (filtros.competenciaId !== null && filtros.competenciaId !== undefined) {
+        const comp = (competencias || []).find(c => Number(c.id) === Number(filtros.competenciaId));
+        activos.push(['competenciaId', comp ? (comp.nombre || comp.codigo || `Competencia ${filtros.competenciaId}`) : `Competencia ${filtros.competenciaId}`]);
+    }
+    cont.replaceChildren();
+    cont.hidden = activos.length === 0;
+    if (activos.length === 0) return;
+
+    activos.forEach(([tipo, nombre]) => {
+        const texto = `${ETIQUETAS_FILTRO_DASHBOARD[tipo]}: ${nombre}`;
+        const chip = document.createElement('span');
+        chip.className = 'dash-chip';
+        chip.dataset.filtro = tipo;
+        const t = document.createElement('span');
+        t.className = 'dash-chip-texto';
+        t.textContent = texto;
+        const x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'dash-chip-x';
+        x.textContent = '×';
+        x.setAttribute('aria-label', `Quitar filtro ${texto}`);
+        x.addEventListener('click', () => window.dashboardQuitarFiltro(tipo));
+        chip.append(t, x);
+        cont.appendChild(chip);
+    });
+    const limpiar = document.createElement('button');
+    limpiar.type = 'button';
+    limpiar.className = 'dash-btn dash-chip-limpiar';
+    limpiar.textContent = 'Limpiar filtros';
+    limpiar.addEventListener('click', () => window.dashboardLimpiarFiltros());
+    cont.appendChild(limpiar);
+    if (tenia) {
+        const primero = cont.querySelector('.dash-chip-x') || limpiar;
+        primero.focus();
+    }
+}
+
+const TOPE_FILAS_DETALLE_DASHBOARD = 200;
+
+function dashboardMostrarDetalle() {
+    if (!dashboardContextoActual) return;
+    dashboardDetalleAbierto = true;
+    if (!dashboardEscapeRegistrado) {
+        dashboardEscapeRegistrado = true;
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && dashboardDetalleAbierto) dashboardCerrarDetalle();
+        });
+    }
+    _pintarDetalleDashboard();
+    const card = document.getElementById('dash-detalle-card');
+    if (card) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const cerrar = document.getElementById('dash-detalle-cerrar');
+        if (cerrar) cerrar.focus({ preventScroll: true });
+    }
+}
+
+function dashboardCerrarDetalle() {
+    const estabaAbierto = dashboardDetalleAbierto;
+    dashboardDetalleAbierto = false;
+    const card = document.getElementById('dash-detalle-card');
+    if (card) card.style.display = 'none';
+    if (estabaAbierto) {
+        const btn = document.getElementById('dashboard-ver-detalle');
+        if (btn) btn.focus({ preventScroll: true });
+    }
+}
+window.dashboardMostrarDetalle = dashboardMostrarDetalle;
+window.dashboardCerrarDetalle = dashboardCerrarDetalle;
+
+/** Tabla de movimientos del período + filtros activos (tope de filas; el total es del conjunto completo). */
+function _pintarDetalleDashboard() {
+    const ctx = dashboardContextoActual;
+    const card = document.getElementById('dash-detalle-card');
+    const body = document.getElementById('dash-detalle-body');
+    const elAviso = document.getElementById('dash-detalle-aviso');
+    const elTotal = document.getElementById('dash-detalle-total');
+    if (!ctx || !card || !body) return;
+    const DD = window.__CDA_MODULES__.dashboardDatos;
+
+    const enFoco = body.contains(document.activeElement) ? document.activeElement.dataset.foco : null;
+    const todas = DD.filasDetalle(ctx.movsDetalle || [], ctx);
+    const total = todas.reduce((s, f) => s + Number(f.monto || 0), 0);
+    const filas = todas.slice(0, TOPE_FILAS_DETALLE_DASHBOARD);
+
+    if (elTotal) elTotal.textContent = `Total: ${formatearMoneda(total)}`;
+    if (elAviso) {
+        elAviso.textContent = todas.length > filas.length
+            ? `Mostrando ${filas.length} de ${todas.length} movimientos (los más recientes). El total corresponde a los ${todas.length} movimientos.`
+            : `${todas.length} ${todas.length === 1 ? 'movimiento' : 'movimientos'}.`;
+    }
+
+    body.replaceChildren();
+    if (filas.length === 0) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.style.cssText = 'text-align:center;color:var(--text-secondary);';
+        td.textContent = 'Sin gastos para esta combinación.';
+        tr.appendChild(td);
+        body.appendChild(tr);
+    }
+    const celda = (tr, texto, estilo) => {
+        const td = document.createElement('td');
+        td.textContent = texto;
+        if (estilo) td.style.cssText = estilo;
+        tr.appendChild(td);
+        return td;
+    };
+    filas.forEach((f) => {
+        const tr = document.createElement('tr');
+        celda(tr, f.tipo, 'color:var(--accent-blue);font-size:0.75rem;font-weight:600;');
+        celda(tr, formatearFechaVisual(f.fecha) || '—');
+        celda(tr, f.concepto, 'font-weight:600;');
+        celda(tr, f.categoria);
+        const tdComp = document.createElement('td');
+        if (f.competenciaId === null) {
+            tdComp.textContent = '—';
+        } else {
+            const ver = document.createElement('button');
+            ver.type = 'button';
+            ver.className = 'dash-link';
+            ver.textContent = f.competenciaNombre;
+            ver.setAttribute('aria-label', `Ver competencia ${f.competenciaNombre}`);
+            ver.addEventListener('click', () => {
+                if (f.competenciaExiste) window.verCompetencia(f.competenciaId);
+                else navegarDesdeDashboard('competencias');
+            });
+            const filtrar = document.createElement('button');
+            filtrar.type = 'button';
+            filtrar.className = 'dash-btn dash-btn-mini';
+            filtrar.textContent = 'Filtrar';
+            filtrar.dataset.foco = `comp-${f.competenciaId}`;
+            filtrar.setAttribute('aria-label', `Filtrar por esta competencia: ${f.competenciaNombre}`);
+            filtrar.setAttribute('aria-pressed', String(Number(dashboardFiltros.competenciaId) === f.competenciaId && dashboardFiltros.competenciaId !== null));
+            filtrar.addEventListener('click', () => window.dashboardAlternarFiltro('competenciaId', f.competenciaId));
+            tdComp.append(ver, ' ', filtrar);
+        }
+        tr.appendChild(tdComp);
+        celda(tr, f.descripcion, 'max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;').title = f.descripcion;
+        celda(tr, formatearMoneda(f.monto), 'text-align:right;font-weight:700;');
+        body.appendChild(tr);
+    });
+    if (enFoco) {
+        const b = Array.from(body.querySelectorAll('button[data-foco]')).find(x => x.dataset.foco === enFoco);
+        if (b) b.focus({ preventScroll: true });
+    }
+    card.style.display = 'block';
 }
 
 const MESES_DRILLDOWN = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
@@ -958,31 +1285,14 @@ function _renderDrillDownDashboard(indice) {
         return;
     }
 
+    // Movimientos (simples + detallados) ya con los filtros cruzados activos. Con un filtro de
+    // categoría el monto es la parte asignada a esa categoría (igual que en los KPI).
+    const DD = window.__CDA_MODULES__.dashboardDatos;
     const filas = [];
-
-    // Gastos simples: el concepto viene como texto libre en el registro.
-    ctx.gastos.forEach(g => {
-        if (!coincide(g.fecha)) return;
-        filas.push({
-            tipo: 'Gasto',
-            fecha: g.fecha,
-            concepto: (g.concepto || '').trim() || 'Sin concepto',
-            descripcion: (g.descripcion || '').trim() || '—',
-            monto: Number(g.monto || 0)
-        });
-    });
-
-    // Gastos detallados: concepto por ID → nombre; descripción del ítem.
-    ctx.detalleGastos.forEach(d => {
-        if (!coincide(ctx.fechaDeDetalle(d))) return;
-        const conc = ctx.conceptos.find(c => c.id === Number(d.conceptoId));
-        filas.push({
-            tipo: 'Detalle',
-            fecha: ctx.fechaDeDetalle(d),
-            concepto: conc ? conc.nombre : 'Sin concepto',
-            descripcion: (d.descripcion || '').trim() || '—',
-            monto: Number(d.total || 0)
-        });
+    (ctx.movs || []).forEach(m => {
+        if (!coincide(m.fecha)) return;
+        const d = DD.describirMovimiento(m, ctx);
+        filas.push({ tipo: d.tipo, fecha: d.fecha, concepto: d.concepto, descripcion: d.descripcion, monto: d.monto });
     });
 
     filas.sort((a, b) => b.monto - a.monto);
@@ -1275,7 +1585,34 @@ const MSJ_COMPETENCIA_ARCHIVADA = 'Esta competencia pertenece a un año archivad
 window.competenciaEstaArchivada = competenciaEstaArchivada;
 window.puedeEditarArchivada = puedeEditarArchivada;
 
+// Permiso sobre el módulo competencias sin depender de la vista activa (en 'calendario' solo existe 'ver').
+// Si no lo tiene, cae al permiso de la vista actual (p. ej. el listado de Gastos reutiliza estas acciones).
+function puedeEditarCompetencia(accion = 'editar') {
+    return verificarPermiso(currentUser, 'competencias', accion) || puedeEditar(accion);
+}
+function exigirPermisoCompetencia(accion = 'editar') {
+    if (puedeEditarCompetencia(accion)) return true;
+    mostrarToast('No tenés permiso para esta acción sobre competencias.', 'error');
+    return false;
+}
+
+// Renders solapados: solo el último llamado pinta; los anteriores se descartan para no dejar tarjetas viejas.
+let listarCompetenciasVersion = 0;
+let listarCompetenciasUltima = null;
 async function listarCompetencias() {
+    const miVersion = ++listarCompetenciasVersion;
+    const promesa = renderListaCompetencias(miVersion);
+    listarCompetenciasUltima = promesa;
+    const resultado = await promesa;
+    // Si este render quedó obsoleto, el llamador espera igualmente al render vigente.
+    if (miVersion !== listarCompetenciasVersion && listarCompetenciasUltima && listarCompetenciasUltima !== promesa) {
+        await listarCompetenciasUltima;
+    }
+    return resultado;
+}
+
+async function renderListaCompetencias(miVersion) {
+    const obsoleto = () => miVersion !== listarCompetenciasVersion;
     await cargarArchivoCompetencias();
     await actualizarSelectoresFormularios();
     actualizarBotonArchivoCompetencias();
@@ -1288,6 +1625,7 @@ async function listarCompetencias() {
             getTodos('rendiciones'),
             getTodos('detalleGastos')
         ]);
+        if (obsoleto()) return;
         const categoriasDeduplicadas = deduplicarCategorias(categorias);
         const circuitosDeduplicados = deduplicarCircuitos(circuitos);
     const listContainer = document.getElementById('calendario-list');
@@ -1377,8 +1715,8 @@ async function listarCompetencias() {
             li.className = 'competition-list-item';
             const codigoHtml = esAdmin() ? escapeHtml(comp.codigo) : `<span class="blur-readonly" style="display:inline-block;font-family:monospace;font-size:0.85rem;">${escapeHtml(comp.codigo || 'SIN CÓDIGO')}</span>`;
             const bloqueadaArch = competenciaEstaArchivada(comp) && !puedeEditarArchivada();
-            const puedeEditarFila = puedeEditar('editar') && !bloqueadaArch;
-            const puedeEliminarFila = puedeEditar('eliminar') && !bloqueadaArch;
+            const puedeEditarFila = puedeEditarCompetencia('editar') && !bloqueadaArch;
+            const puedeEliminarFila = puedeEditarCompetencia('eliminar') && !bloqueadaArch;
             const puedeEditarComp = puedeEditarFila || puedeEliminarFila;
             const accionesHtml = puedeEditarComp ? `
                 <div class="list-actions">
@@ -1408,6 +1746,7 @@ async function listarCompetencias() {
 
     for (const comp of competenciasFiltradas) {
         const totalPersonal = await obtenerTotalPersonalCompetencia(comp.id);
+        if (obsoleto()) return;
         const circ = circuitos.find(c => c.id === Number(comp.circuitoId));
         const origenPendiente = !!(comp.origenCalendario && comp.origenCalendario.pendiente);
         const circNombre = circ ? `${circ.nombre} (${circ.ubicacion})` : (origenPendiente ? 'A confirmar' : 'Circuito Desconocido');
@@ -1446,13 +1785,13 @@ async function listarCompetencias() {
         const bloqueadaArch = competenciaEstaArchivada(comp) && !puedeEditarArchivada();
         const viewBtn = `<button class="action-btn" onclick="verCompetencia(${idParaOnclick(comp.id)})" title="Ver detalle"><i class="fa-solid fa-eye"></i></button>`;
         const editActions = `
-            ${puedeEditar('editar') && !bloqueadaArch ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
-            ${puedeEditar('eliminar') && !bloqueadaArch ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
+            ${puedeEditarCompetencia('editar') && !bloqueadaArch ? `<button class="action-btn" onclick="editarCompetencia(${idParaOnclick(comp.id)})" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>` : ''}
+            ${puedeEditarCompetencia('eliminar') && !bloqueadaArch ? `<button class="action-btn delete" onclick="eliminarCompetencia(${idParaOnclick(comp.id)})" title="Eliminar"><i class="fa-solid fa-trash"></i></button>` : ''}
         `;
         const editorActions = viewBtn + editActions;
 
-        const puedeEditarTotal = puedeEditar('editar') && !bloqueadaArch;
-        const puedeEditarMontoFacturar = puedeEditar('editar') && !bloqueadaArch;
+        const puedeEditarTotal = puedeEditarCompetencia('editar') && !bloqueadaArch;
+        const puedeEditarMontoFacturar = puedeEditarCompetencia('editar') && !bloqueadaArch;
 
         const docUrlSegura = urlSegura(comp.documentosUrl);
         const docLink = docUrlSegura ? `
@@ -1583,7 +1922,7 @@ async function verCompetencia(id) {
     const montoFacturarDisplay = tieneMontoFacturarManual ? Number(comp.montoFacturarManual) : montoFacturarTotal;
     
     let montoFacturarStatCard;
-    if (puedeEditar('editar')) {
+    if (puedeEditarCompetencia('editar')) {
         montoFacturarStatCard = `
             <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarMontoFacturarInplace(${idParaOnclick(comp.id)})" title="Clic para editar">
                 <div class="stat-info"><h3 style="font-size:0.85rem;">Monto a Facturar</h3>
@@ -1603,7 +1942,7 @@ async function verCompetencia(id) {
 
     // Total Gastos en modal Ver (editable si tiene permisos)
     let totalGastosStatCard;
-    if (puedeEditar('editar')) {
+    if (puedeEditarCompetencia('editar')) {
         totalGastosStatCard = `
             <div class="stat-card" style="padding:1rem;cursor:pointer;" onclick="editarTotalCompetenciaInplace(${idParaOnclick(comp.id)})" title="Clic para editar">
                 <div class="stat-info"><h3 style="font-size:0.85rem;">Total Gastos</h3>
@@ -1667,7 +2006,7 @@ async function verCompetencia(id) {
 }
 
 async function openModalCompetencia() {
-    if (!puedeEditar('crear')) return;
+    if (!exigirPermisoCompetencia('crear')) return;
     await actualizarSelectoresFormularios();
     document.getElementById('form-competencia').reset();
     document.getElementById('competencia-id').value = '';
@@ -1688,7 +2027,7 @@ async function openModalCompetencia() {
 }
 
 async function editarCompetencia(id) {
-    if (!puedeEditar('editar')) return;
+    if (!exigirPermisoCompetencia('editar')) return;
     const comp = await obtenerPorId('competencias', id);
     if (!comp) return;
     await cargarArchivoCompetencias();
@@ -1733,7 +2072,7 @@ async function editarCompetencia(id) {
 async function guardarCompetenciaForm(e) {
     e.preventDefault();
     const id = document.getElementById('competencia-id').value;
-    if (!puedeEditar(id ? 'editar' : 'crear')) return;
+    if (!exigirPermisoCompetencia(id ? 'editar' : 'crear')) return;
     const categoriasCheckboxes = document.querySelectorAll('#competencia-categorias-checkboxes input:checked');
     const categoriasIds = Array.from(categoriasCheckboxes).map(cb => Number(cb.value));
     if (categoriasIds.length === 0) { mostrarToast('Seleccioná al menos una categoría.', 'error'); return; }
@@ -1776,7 +2115,9 @@ async function guardarCompetenciaForm(e) {
         return;
     }
 
+    // Parte de la competencia existente: conserva createdAt/version/usuario y campos que el form no toca.
     const competencia = {
+        ...competenciaOriginal,
         nombre: document.getElementById('competencia-nombre').value,
         circuitoId: circuitoElegido === '' ? null : Number(circuitoElegido),
         fechaInicio: document.getElementById('competencia-inicio').value,
@@ -1795,11 +2136,30 @@ async function guardarCompetenciaForm(e) {
     }
 
     const savedId = await guardar('competencias', competencia);
+    if (savedId === null || savedId === undefined) {
+        mostrarToast('No se pudo guardar la competencia.', 'error');
+        return;
+    }
     competencia.id = Number(savedId);
     await aplicarAsignacionesCompetencia(competencia);
     dashboardDirty = true;
     closeModal('modal-competencia');
-    listarCompetencias();
+    // Si hay filtros activos y la competencia guardada queda fuera, se avisa para que no parezca que no se guardó.
+    const avisoFiltro = competenciaFueraDeFiltroActual(competencia);
+    await listarCompetencias();
+    if (avisoFiltro) mostrarToast('La competencia guardada no coincide con el filtro actual.', 'info');
+}
+
+function competenciaFueraDeFiltroActual(comp) {
+    const filtroCat = document.getElementById('calendario-filtro-categoria')?.value || 'todos';
+    const filtroMes = document.getElementById('calendario-filtro-mes')?.value || 'todos';
+    const filtroAno = document.getElementById('calendario-filtro-ano')?.value || 'todos';
+    if (filtroCat !== 'todos' && !(comp.categoriasIds || []).map(Number).includes(Number(filtroCat))) return true;
+    const inicio = comp.fechaInicio ? new Date(comp.fechaInicio) : null;
+    const valida = inicio && !Number.isNaN(inicio.getTime());
+    if (filtroMes !== 'todos' && (!valida || Number(filtroMes) !== inicio.getMonth() + 1)) return true;
+    if (filtroAno !== 'todos' && (!valida || Number(filtroAno) !== inicio.getFullYear())) return true;
+    return false;
 }
 
 // ==================== GENERADOR DE TARJETAS DESDE EL CALENDARIO ====================
@@ -1850,6 +2210,8 @@ async function abrirGeneradorCompetencias() {
     if (inAnio && !inAnio.value) inAnio.value = String(hoy.getFullYear());
     generadorEstado.nuevas = []; generadorEstado.completar = [];
     document.getElementById('gen-comp-lista').replaceChildren();
+    generadorAvisoAnio(null);
+    generadorActualizarDomingos();
     generadorMensaje('Elegí año y mes y tocá "Cargar calendario".');
     generadorActualizarResumen();
     if (!generadorEstado.teclaEscape) {
@@ -1862,6 +2224,33 @@ async function abrirGeneradorCompetencias() {
     openModal('modal-generar-competencias');
     const primero = document.getElementById('gen-comp-anio');
     if (primero) primero.focus();
+}
+
+// Texto junto al input Año: "Los domingos del calendario para Diciembre 2027: 5, 12, 19, 26".
+function generadorActualizarDomingos() {
+    const el = document.getElementById('gen-comp-domingos');
+    const svc = generadorSvc();
+    if (!el || !svc) return;
+    const anio = Number(document.getElementById('gen-comp-anio').value);
+    const mes0 = Number(document.getElementById('gen-comp-mes').value);
+    if (!Number.isInteger(anio) || anio < 2000 || anio > 2100 || !Number.isInteger(mes0) || mes0 < 0 || mes0 > 11) {
+        el.textContent = '';
+        return;
+    }
+    el.textContent = `Los domingos del calendario para ${svc.MESES_NOMBRE[mes0]} ${anio}: ${svc.domingosDelMes(anio, mes0).join(', ')}`;
+}
+
+// Aviso global destacado cuando más de la mitad de las fechas del mes no caen en domingo.
+function generadorAvisoAnio(evaluacion, anio, mes0) {
+    const el = document.getElementById('gen-comp-aviso-anio');
+    if (!el) return;
+    if (evaluacion && evaluacion.sospechoso) {
+        el.textContent = `El año ${anio} no parece coincidir con este calendario: ${evaluacion.noDomingo} de ${evaluacion.total} fechas no son domingo.`;
+        el.hidden = false;
+    } else {
+        el.textContent = '';
+        el.hidden = true;
+    }
 }
 
 function generadorMensaje(texto, error = false) {
@@ -1904,13 +2293,16 @@ async function generadorCargar(forzar = false) {
         generadorEstado.completar = plan.completar;
         generadorEstado.nuevas.concat(generadorEstado.completar).forEach(p => {
             p._baseIds = Array.isArray(p.categoriasIds) ? p.categoriasIds.slice() : [];
-            p._sel = !p.existente;
+            p._sel = !p.existente && !p.suspendida; // las suspendidas arrancan destildadas
         });
+        generadorActualizarDomingos();
+        generadorAvisoAnio(svc.evaluarAnio(generadorEstado.eventos, mes0, anio), anio, mes0);
         generadorRenderizar();
         const total = plan.nuevas.length + plan.completar.length;
         generadorMensaje(total === 0
             ? 'El calendario no trae eventos para ese mes.'
-            : `${plan.nuevas.length} tarjeta(s) propuestas y ${plan.completar.length} por completar. Revisá y confirmá.`);
+            : `${plan.nuevas.length} tarjeta(s) propuestas y ${plan.completar.length} por completar. Revisá y confirmá.` +
+              (plan.nuevas.some(p => p.categoriasSinResolver.length) ? ' Hay categorías del calendario sin equivalente: asignalas en las marcadas en rojo.' : ''));
     } catch (err) {
         console.warn('[generador] no se pudo cargar el calendario:', err?.message || err);
         generadorMensaje(`No se pudo leer el calendario: ${err?.message || err}`, true);
@@ -1945,10 +2337,13 @@ function generadorOpcionesCircuito(select, p, textoVacio) {
     vacio.value = '';
     vacio.textContent = textoVacio;
     select.appendChild(vacio);
+    const sugerido = p.circuitoSugerido === null || p.circuitoSugerido === undefined ? null : String(p.circuitoSugerido);
     generadorEstado.circuitos.forEach(c => {
         const op = document.createElement('option');
         op.value = String(c.id);
-        op.textContent = `${c.nombre} (${c.ubicacion})`;
+        const esSugerido = sugerido !== null && String(c.id) === sugerido && (p.circuitoId === null || p.circuitoId === undefined);
+        op.textContent = `${c.nombre} (${c.ubicacion})${esSugerido ? ' (sugerido)' : ''}`;
+        if (esSugerido) { op.dataset.sugerido = '1'; op.style.fontWeight = '700'; }
         select.appendChild(op);
     });
     select.value = p.circuitoId === null || p.circuitoId === undefined ? '' : String(p.circuitoId);
@@ -2032,16 +2427,22 @@ function generadorRenderizar() {
             p._baseIds.forEach(id => catsBox.appendChild(crearEl('span', nombreCat(id), 'tag')));
             p._elegidas = p._elegidas || {};
             p.categoriasSinResolver.forEach((nombreCal, k) => {
+                // Categoría del calendario sin equivalente: chip rojo + select para asignar una existente.
+                const chip = crearEl('span', `${nombreCal} (sin equivalente)`, 'tag gen-comp-chip-rojo');
+                chip.id = `gen-comp-catchip-${idx}-${k}`;
+                catsBox.appendChild(chip);
                 const sel = document.createElement('select');
                 sel.id = `gen-comp-cat-${idx}-${k}`;
                 sel.setAttribute('aria-label', `Categoría para "${nombreCal}"`);
                 const v = document.createElement('option'); v.value = ''; v.textContent = `Elegir para "${nombreCal}"...`;
                 sel.appendChild(v);
-                generadorEstado.categorias.forEach(c => {
+                generadorEstado.categorias.filter(c => c.activo !== false).forEach(c => {
                     const op = document.createElement('option'); op.value = String(c.id); op.textContent = c.nombre; sel.appendChild(op);
                 });
                 sel.addEventListener('change', () => {
                     p._elegidas[nombreCal] = sel.value === '' ? null : Number(sel.value);
+                    chip.classList.toggle('gen-comp-chip-resuelto', sel.value !== '');
+                    chip.textContent = sel.value === '' ? `${nombreCal} (sin equivalente)` : `${nombreCal} → ${nombreCat(sel.value)}`;
                     const extra = Object.values(p._elegidas).filter(v2 => v2 !== null && v2 !== undefined);
                     p.categoriasIds = Array.from(new Set(p._baseIds.concat(extra)));
                     generadorActualizarResumen();
@@ -2056,7 +2457,7 @@ function generadorRenderizar() {
         fila.appendChild(cuerpo);
 
         const avisos = crearEl('ul', undefined, 'gen-comp-avisos');
-        (p.advertencias || []).forEach(a => avisos.appendChild(crearEl('li', a)));
+        (p.advertencias || []).forEach(a => avisos.appendChild(crearEl('li', a, /^Coincidencia parcial|circuitos posibles|^Suspendida/.test(a) ? 'gen-comp-aviso-fuerte' : undefined)));
         fila.appendChild(avisos);
         const errEl = crearEl('div', undefined, 'gen-comp-errores');
         errEl.setAttribute('role', 'status');
@@ -2066,10 +2467,10 @@ function generadorRenderizar() {
             const existente = p.tipo !== 'completar' && !!p.existente;
             const bloqueada = generadorBloqueada(p);
             if (existente) { p._sel = false; p._eraExistente = true; }
-            else if (p._eraExistente) { p._sel = true; p._eraExistente = false; }
+            else if (p._eraExistente) { p._sel = !p.suspendida; p._eraExistente = false; }
             chk.disabled = existente || bloqueada;
             chk.checked = !!p._sel && !chk.disabled;
-            estadoEl.textContent = existente ? 'Ya existe' : (p.tipo === 'completar' ? 'Lugar confirmado' : (p.aConfirmar ? 'A confirmar' : 'Nueva'));
+            estadoEl.textContent = existente ? 'Ya existe' : (p.tipo === 'completar' ? 'Lugar confirmado' : (p.suspendida ? 'Suspendida en el calendario' : (p.aConfirmar ? 'A confirmar' : 'Nueva')));
             estadoEl.title = existente ? (p.motivoExistente || '') : '';
             fila.classList.toggle('gen-comp-existente', existente);
             const errores = (existente || !p._sel) ? [] : generadorErrores(p);
@@ -2157,10 +2558,11 @@ async function guardarCompetenciaVerificada(item) {
 
 window.abrirGeneradorCompetencias = abrirGeneradorCompetencias;
 window.generadorCargar = generadorCargar;
+window.generadorActualizarDomingos = generadorActualizarDomingos;
 window.generadorCrear = generadorCrear;
 
 async function eliminarCompetencia(id) {
-    if (!puedeEditar('eliminar')) return;
+    if (!exigirPermisoCompetencia('eliminar')) return;
     try {
         const compAEliminar = await obtenerPorId('competencias', id);
         await cargarArchivoCompetencias();
@@ -2210,7 +2612,7 @@ async function limpiarCompetenciaDeStaff(competenciaId) {
 
 // ==================== EDICIÓN INLINE DEL MONTO A FACTURAR ====================
 async function editarMontoFacturarInplace(compId) {
-    if (!puedeEditar('editar')) return;
+    if (!exigirPermisoCompetencia('editar')) return;
 
     const comp = await obtenerPorId('competencias', compId);
     if (!comp) return;
@@ -2262,7 +2664,7 @@ async function editarMontoFacturarInplace(compId) {
 
 // ==================== EDICIÓN INLINE DEL TOTAL DE COMPETENCIA ====================
 async function editarTotalCompetenciaInplace(compId) {
-    if (!puedeEditar('editar')) return;
+    if (!exigirPermisoCompetencia('editar')) return;
 
     const comp = await obtenerPorId('competencias', compId);
     if (!comp) return;
@@ -3533,8 +3935,8 @@ async function poblarCategoriasPiloto() {
     if (!datalist) return;
     try {
         const categorias = await getTodos('categorias');
-        datalist.innerHTML = categorias
-            .map(c => `<option value="${escapeHtml(c.nombre || '')}"></option>`)
+        datalist.innerHTML = deduplicarCategorias(categorias.filter(c => c && c.activo !== false))
+            .map(c => `<option value="${escapeHtml(String(c.nombre || '').trim())}"></option>`)
             .join('');
     } catch (e) { /* campo libre: sin categorías la carga sigue usable */ }
 }
@@ -3792,7 +4194,7 @@ function renderPilotoPagina() {
         const importeTxt = formatearImporteARS(p.importe);
 
         const btnEditar = puedeEditarVista
-            ? `<button class="action-btn" onclick="editarPiloto(${escapeHtml(JSON.stringify(idTxt))})" title="Editar piloto"><i class="fa-solid fa-pen-to-square"></i></button>`
+            ? `<button class="action-btn" onclick="editarPiloto(${idParaOnclick(p.id)})" title="Editar piloto"><i class="fa-solid fa-pen-to-square"></i></button>`
             : '';
         const btnEliminar = puedeEliminarVista
             ? `<button class="action-btn delete" onclick="eliminarPiloto(${escapeHtml(JSON.stringify(idTxt))})" title="Eliminar piloto"><i class="fa-solid fa-trash"></i></button>`
@@ -3892,20 +4294,22 @@ async function editarPiloto(id) {
         return;
     }
     // Precargar datos en el formulario superior en modo edición
-    document.getElementById('piloto-id').value = piloto.id || '';
+    document.getElementById('piloto-id').value = String(piloto.id ?? '');
     document.getElementById('piloto-nombre').value = piloto.nombre || '';
     document.getElementById('piloto-apellido').value = piloto.apellido || '';
     document.getElementById('piloto-dni').value = piloto.dni || piloto.documento || '';
     document.getElementById('piloto-categoria').value = piloto.categoria || '';
-    document.getElementById('piloto-importe').value = piloto.importe !== undefined && piloto.importe !== null ? piloto.importe : '';
+    // Formato es-AR sin el símbolo "$": parsearImporteARS lo reinterpreta sin perder decimales (1234.5 -> "1.234,50").
+    document.getElementById('piloto-importe').value = piloto.importe !== undefined && piloto.importe !== null
+        ? formatearImporteARS(piloto.importe).replace(/^\$\s*/, '')
+        : '';
     document.getElementById('piloto-tipo-licencia').value = piloto.tipoLicencia || 'Nacional';
     const licenciasSeleccionadas = String(piloto.licencia || '').split(/\s*\/\s*/);
     document.querySelectorAll('#piloto-licencia-grupo input[type="checkbox"]').forEach(checkbox => {
         checkbox.checked = licenciasSeleccionadas.includes(checkbox.value);
     });
+    // Un único camino de guardado: el submit del form (guardarPilotoOEdicion) decide alta/edición por #piloto-id.
     document.getElementById('piloto-btn-guardar').textContent = '💾 Guardar Cambios';
-    document.getElementById('piloto-btn-guardar').onclick = null;
-    document.getElementById('piloto-btn-guardar').addEventListener('click', () => guardarEdicionPiloto(id));
     // Scroll al formulario
     document.getElementById('form-piloto')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     mostrarToast('Modo edición: modificá los campos y guardá.', 'info');
@@ -3934,8 +4338,14 @@ async function guardarEdicionPiloto(id) {
         btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Guardando...';
     }
     try {
+        // Parte del registro existente: conserva id, createdAt, version, usuarioCreacion y campos que el form no toca.
+        const existente = await obtenerPorId('pilotos', id);
+        if (!existente) {
+            mostrarToast('No se encontró el piloto a editar.', 'error');
+            return;
+        }
         const actualizado = {
-            id,
+            ...existente,
             dni,
             documento: dni,
             nombre,
@@ -3961,6 +4371,7 @@ async function guardarEdicionPiloto(id) {
     } finally {
         if (btn) {
             btn.disabled = false;
+            btn.textContent = document.getElementById('piloto-id')?.value ? '💾 Guardar Cambios' : 'Agregar Piloto';
         }
     }
 }
@@ -3973,8 +4384,6 @@ function cancelarEdicionPiloto() {
     });
     document.getElementById('piloto-id').value = '';
     document.getElementById('piloto-btn-guardar').textContent = 'Agregar Piloto';
-    document.getElementById('piloto-btn-guardar').onclick = null;
-    document.getElementById('piloto-btn-guardar').addEventListener('click', (e) => { if (e) e.preventDefault(); guardarPilotoOEdicion(e); });
 }
 
 // ==================== PILOTOS: DASHBOARD DEL MÓDULO ====================
@@ -5145,8 +5554,9 @@ async function poblarCategoriasPenalidad() {
     if (!datalist) return;
     try {
         const categorias = await getTodos('categorias');
-        datalist.innerHTML = categorias
-            .map(c => `<option value="${escapeHtml(c.nombre || '')}"></option>`)
+        // Solo presentación: activas y sin repetidos (mayúsculas/espacios); no se toca la base.
+        datalist.innerHTML = deduplicarCategorias(categorias.filter(c => c && c.activo !== false))
+            .map(c => `<option value="${escapeHtml(String(c.nombre || '').trim())}"></option>`)
             .join('');
     } catch (e) {
         // Sin categorías cargadas la planilla sigue siendo usable (campo libre).
@@ -5178,9 +5588,18 @@ async function obtenerTiposSancion() {
 async function poblarTiposSancion() {
     const datalist = document.getElementById('tipos-sancion');
     if (!datalist) return;
-    const tipos = await obtenerTiposSancion();
+    const tipos = (await obtenerTiposSancion()).filter(t => t && t.activo !== false);
+    // Sin repetidos por etiqueta normalizada (el catálogo pudo sembrarse dos veces); solo presentación.
+    const vistos = new Set();
     datalist.innerHTML = tipos
-        .map(t => `<option value="${escapeHtml(t.label || t.valor || '')}"></option>`)
+        .map(t => String(t.label || t.valor || '').trim())
+        .filter(texto => {
+            const clave = normalizarNombreCatalogo(texto);
+            if (!clave || vistos.has(clave)) return false;
+            vistos.add(clave);
+            return true;
+        })
+        .map(texto => `<option value="${escapeHtml(texto)}"></option>`)
         .join('');
 }
 
@@ -5247,10 +5666,10 @@ async function renderizarListaTiposSancion() {
 /** Pone el sub-modal en modo "Editar" con el tipo precargado en el input. */
 async function editarTipoSancion(id) {
     if (!esAdmin()) return;
-    const tipo = await obtenerPorId('tiposSancion', Number(id));
+    const tipo = await obtenerPorId('tiposSancion', idComoClave(id));
     if (!tipo) return;
 
-    tipoSancionEditandoId = Number(id);
+    tipoSancionEditandoId = idComoClave(tipo.id);
     const input = document.getElementById('nuevo-tipo-sancion');
     const label = document.getElementById('nuevo-tipo-sancion-label');
     const btn = document.getElementById('nuevo-tipo-sancion-btn');
@@ -5292,7 +5711,7 @@ async function guardarTipoSancionModal() {
     // ---------- MODO EDICIÓN ----------
     if (tipoSancionEditandoId !== null) {
         const duplicado = tipos.some(t =>
-            Number(t.id) !== tipoSancionEditandoId &&
+            String(t.id) !== String(tipoSancionEditandoId) &&
             String(t.label || t.valor).toLowerCase() === nombre.toLowerCase()
         );
         if (duplicado) { mostrarToast('Ese tipo de sanción ya existe.', 'error'); return; }
@@ -5343,7 +5762,7 @@ async function eliminarTipoSancion(id, label) {
     await eliminar('tiposSancion', id);
     invalidarCache('tiposSancion');
     // Si el tipo eliminado era el que estaba en edición, volver al modo alta.
-    if (tipoSancionEditandoId !== null && Number(tipoSancionEditandoId) === Number(id)) {
+    if (tipoSancionEditandoId !== null && String(tipoSancionEditandoId) === String(id)) {
         cancelarEdicionTipoSancion();
     }
     await renderizarListaTiposSancion();
@@ -5359,7 +5778,8 @@ async function guardarPenalidadForm(e) {
     const nombre = document.getElementById('penalidad-nombre').value.trim();
     const apellido = document.getElementById('penalidad-apellido').value.trim();
     const dni = document.getElementById('penalidad-dni').value.trim();
-    const nroAuto = document.getElementById('penalidad-auto').value;
+    const nroAutoTexto = document.getElementById('penalidad-auto').value.trim();
+    const nroAuto = nroAutoTexto !== '' && Number.isFinite(Number(nroAutoTexto)) ? Number(nroAutoTexto) : null;
     const categoria = document.getElementById('penalidad-categoria').value.trim();
     const sancion = document.getElementById('penalidad-sancion').value.trim();
     const motivo = document.getElementById('penalidad-motivo').value.trim();
@@ -5367,8 +5787,9 @@ async function guardarPenalidadForm(e) {
     const fechaFin = document.getElementById('penalidad-fecha-fin').value;
     const enlaceArchivo = document.getElementById('penalidad-enlace').value.trim();
 
-    if (!nombre || !apellido || !dni || !nroAuto || !categoria || !sancion || !motivo || !fechaInicio) {
-        mostrarToast('Completá todos los campos obligatorios (*).', 'error');
+    // Solo nombre y apellido son obligatorios.
+    if (!nombre || !apellido) {
+        mostrarToast('Completá nombre y apellido (obligatorios).', 'error');
         return;
     }
 
@@ -5386,7 +5807,7 @@ async function guardarPenalidadForm(e) {
     try {
         const id = await guardar('penalidades', {
             nombre, apellido, dni,
-            nroAuto: Number(nroAuto),
+            nroAuto,
             categoria, sancion, motivo,
             fechaInicio,
             fechaFin,
@@ -5460,13 +5881,13 @@ async function listarPenalidades() {
 
         return `<tr>
             <td style="font-weight:600;">${piloto}</td>
-            <td>${escapeHtml(String(p.dni === undefined || p.dni === null ? '' : p.dni))}</td>
-            <td>${escapeHtml(String(p.nroAuto === undefined || p.nroAuto === null ? '' : p.nroAuto))}</td>
-            <td>${escapeHtml(String(p.categoria || ''))}</td>
-            <td><span class="tag">${escapeHtml(String(p.sancion || ''))}</span></td>
+            <td>${escapeHtml(String(p.dni === undefined || p.dni === null || p.dni === '' ? '—' : p.dni))}</td>
+            <td>${escapeHtml(String(p.nroAuto === undefined || p.nroAuto === null || p.nroAuto === '' ? '—' : p.nroAuto))}</td>
+            <td>${escapeHtml(String(p.categoria || '—'))}</td>
+            <td>${p.sancion ? `<span class="tag">${escapeHtml(String(p.sancion))}</span>` : '—'}</td>
             <td style="white-space:nowrap;">${escapeHtml(formatearFechaVisual(p.fechaInicio) || '—')}</td>
             <td style="white-space:nowrap;">${escapeHtml(formatearFechaVisual(p.fechaFin) || '—')}</td>
-            <td style="max-width:280px;white-space:pre-wrap;">${escapeHtml(String(p.motivo || ''))}</td>
+            <td style="max-width:280px;white-space:pre-wrap;">${escapeHtml(String(p.motivo || '—'))}</td>
             <td style="text-align:center;white-space:nowrap;">${archivosHtml}</td>
             <td class="editor-only" style="text-align:right;white-space:nowrap;">
                 <button type="button" class="btn btn-secondary" style="padding:0.35rem 0.6rem;" title="Editar penalidad (agregar o cambiar enlace)" data-id="${escapeHtml(String(p.id))}" onclick="editarPenalidad(this.dataset.id)"><i class="fa-solid fa-pen-to-square"></i></button>
@@ -5574,7 +5995,8 @@ async function guardarEdicionPenalidad() {
     const nombre = document.getElementById('editar-penalidad-nombre').value.trim();
     const apellido = document.getElementById('editar-penalidad-apellido').value.trim();
     const dni = document.getElementById('editar-penalidad-dni').value.trim();
-    const nroAuto = document.getElementById('editar-penalidad-auto').value;
+    const nroAutoTexto = document.getElementById('editar-penalidad-auto').value.trim();
+    const nroAuto = nroAutoTexto !== '' && Number.isFinite(Number(nroAutoTexto)) ? Number(nroAutoTexto) : null;
     const categoria = document.getElementById('editar-penalidad-categoria').value.trim();
     const sancion = document.getElementById('editar-penalidad-sancion').value.trim();
     const motivo = document.getElementById('editar-penalidad-motivo').value.trim();
@@ -5582,8 +6004,9 @@ async function guardarEdicionPenalidad() {
     const fechaFin = document.getElementById('editar-penalidad-fecha-fin').value;
     const enlaceArchivo = document.getElementById('editar-penalidad-enlace').value.trim();
 
-    if (!nombre || !apellido || !dni || !nroAuto || !categoria || !sancion || !motivo || !fechaInicio) {
-        mostrarToast('Completá todos los campos obligatorios (*).', 'error');
+    // Solo nombre y apellido son obligatorios.
+    if (!nombre || !apellido) {
+        mostrarToast('Completá nombre y apellido (obligatorios).', 'error');
         return;
     }
 
@@ -5608,7 +6031,7 @@ async function guardarEdicionPenalidad() {
             ...existente,
             id: existente.id,
             nombre, apellido, dni,
-            nroAuto: Number(nroAuto),
+            nroAuto,
             categoria, sancion, motivo,
             fechaInicio,
             fechaFin,
@@ -7354,18 +7777,21 @@ function parsearCalendarioCSV(texto) {
     let mesActivo = null;              // índice 0..11 del mes actual
     let columnasCategorias = {};       // { columna: nombreCategoria }
 
-    const lineas = String(texto || '').split('\n');
-    const lineasMayus = lineas.map(l => l.toUpperCase());
+    // Lector CSV RFC 4180 (comillas, comas y saltos de línea dentro de celdas). Si el módulo
+    // aún no cargó se usa el corte simple anterior (comportamiento idéntico para datos sin comillas).
+    const lector = window.__CDA_MODULES__ && window.__CDA_MODULES__.csvUtil;
+    const filasCrudas = lector
+        ? lector.leerCSV(String(texto || ''))
+        : String(texto || '').split('\n').map(l => l.split(','));
 
-    for (let i = 0; i < lineas.length; i++) {
-        const linea = lineas[i];
-        if (!linea.trim()) continue; // línea totalmente vacía → ignorar
+    for (let i = 0; i < filasCrudas.length; i++) {
+        const fila = filasCrudas[i].map(c => c.trim()); // celdas limpias de espacios
+        if (!fila.some(c => c)) continue; // fila totalmente vacía → ignorar
 
         // Títulos superiores de la planilla → ignorar por completo.
-        const lineaMayus = lineasMayus[i];
-        if (FRASES_IGNORAR.some(f => lineaMayus.includes(f))) continue;
+        const filaMayus = fila.join(',').toUpperCase();
+        if (FRASES_IGNORAR.some(f => filaMayus.includes(f))) continue;
 
-        const fila = linea.split(',').map(c => c.trim()); // celdas limpias de espacios
         const celda0 = (fila[0] || '').toUpperCase();
 
         // 1) ¿Fila de MES? → Mes Activo + cabecera de categorías en la MISMA fila.
@@ -7393,22 +7819,28 @@ function parsearCalendarioCSV(texto) {
                     if (!celda) continue; // vacía → la categoría no compite esa semana
 
                     let lugar;
+                    let suspendida = false;
                     const celdaMayus = celda.toUpperCase();
                     const esNumeroSolo = !/[A-Za-zÀ-ÿÑñ]/.test(celda);
-                    const esMarcador = celdaMayus === 'A CONFIRMAR' || celdaMayus === 'SUSPENDIDA';
+                    const esMarcador = celdaMayus === 'A CONFIRMAR';
 
-                    if (esNumeroSolo || esMarcador) {
+                    if (celdaMayus === 'SUSPENDIDA') {
+                        lugar = 'Suspendida'; // la fecha se suspendió: NO es un lugar pendiente
+                        suspendida = true;
+                    } else if (esNumeroSolo || esMarcador) {
                         lugar = 'A confirmar'; // compite pero el lugar está por confirmar
                     } else {
                         lugar = celda; // texto con letras → circuito/ciudad exacto
                     }
 
-                    eventos.push({
+                    const evento = {
                         mes: mesActivo,
                         domingo: numeroDiaDomingo,
                         categoria: columnasCategorias[col],
                         lugar: lugar
-                    });
+                    };
+                    if (suspendida) evento.estado = 'suspendida';
+                    eventos.push(evento);
                 }
             }
         }
@@ -7594,7 +8026,7 @@ function renderizarCalendarioAnual() {
         if (ev.mes < 0 || ev.mes > 11) continue;
         const m = porMes[ev.mes];
         if (!m[ev.domingo]) m[ev.domingo] = [];
-        m[ev.domingo].push({ categoria: String(ev.categoria || ''), lugar: String(ev.lugar || '') });
+        m[ev.domingo].push({ categoria: String(ev.categoria || ''), lugar: String(ev.lugar || ''), suspendida: ev.estado === 'suspendida' });
     }
 
     grid.innerHTML = MESES_DEL_ANIO.map((nombreMes, idxMes) => {
@@ -7621,7 +8053,7 @@ function renderizarCalendarioAnual() {
                     const badgeClase = filtroActivo && it.categoria !== calendarioFiltroCategoria
                         ? ' cal-badge-dim'
                         : '';
-                    return `<div class="cal-badge${badgeClase}">
+                    return `<div class="cal-badge${badgeClase}${it.suspendida ? ' cal-badge-suspendida' : ''}">
                                 <span class="cal-categoria">${escapeHtml(it.categoria)}</span>
                                 <span class="cal-lugar">: ${escapeHtml(it.lugar)}</span>
                             </div>`;
@@ -8965,7 +9397,7 @@ async function actualizarSelectoresFormularios() {
     const datalistConceptos = document.getElementById('conceptos-sugeridos');
     const conceptos = await getTodos('conceptos');
     datalistConceptos.innerHTML = '';
-    conceptos.forEach(conc => datalistConceptos.innerHTML += `<option value="${escapeHtml(conc.nombre)}"></option>`);
+    deduplicarPorNombre(conceptos).forEach(conc => datalistConceptos.innerHTML += `<option value="${escapeHtml(conc.nombre)}"></option>`);
 
     const filterCat = document.getElementById('filtro-categoria-gastos');
     const savedFilterCat = filterCat.value;
@@ -9021,11 +9453,30 @@ function normalizarNombreCatalogo(nombre) {
 }
 
 function deduplicarCategorias(categorias) {
-    return Array.from(new Map(
-        (categorias || [])
-            .filter(c => c && normalizarNombreCatalogo(c.nombre))
-            .map(c => [normalizarNombreCatalogo(c.nombre), c])
-    ).values());
+    // Misma categoría (sin importar mayúsculas/espacios/tildes) = una sola; si una está activa y otra no,
+    // gana la activa (si no, un duplicado inactivo posterior ocultaba a la activa en los menús).
+    const mapa = new Map();
+    (categorias || [])
+        .filter(c => c && normalizarNombreCatalogo(c.nombre))
+        .forEach(c => {
+            const clave = normalizarNombreCatalogo(c.nombre);
+            const previa = mapa.get(clave);
+            if (previa && previa.activo !== false && c.activo === false) return;
+            mapa.set(clave, c);
+        });
+    return Array.from(mapa.values());
+}
+
+// Deduplicación genérica de catálogos por nombre normalizado (solo presentación; no toca la base).
+// Conserva el primer registro de cada nombre (respeta el orden del catálogo) y descarta vacíos.
+function deduplicarPorNombre(items, campo = 'nombre') {
+    const vistos = new Set();
+    return (items || []).filter(it => {
+        const clave = normalizarNombreCatalogo(it && it[campo]);
+        if (!clave || vistos.has(clave)) return false;
+        vistos.add(clave);
+        return true;
+    });
 }
 
 function deduplicarCircuitos(circuitos) {
@@ -9937,7 +10388,7 @@ async function cargarSelectoresRendicion() {
     const selAuto = document.getElementById('rendicion-autodromo');
     const savedAuto = selAuto.value;
     selAuto.innerHTML = '<option value="">Seleccione autódromo...</option>';
-    circuitos.forEach(c => selAuto.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
+    deduplicarCircuitos(circuitos).forEach(c => selAuto.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selAuto.value = savedAuto;
 
     // El selector de responsable se puebla dinámicamente según el personal asignado a la competencia elegida.
@@ -9966,7 +10417,7 @@ async function cargarSelectoresRendicion() {
     if (selProv) {
         const savedProv = selProv.value;
         selProv.innerHTML = '<option value="">Seleccione proveedor...</option>';
-        const proveedoresOrdenados = proveedores.slice().sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
+        const proveedoresOrdenados = deduplicarPorNombre(proveedores).sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
         proveedoresOrdenados.forEach(p => selProv.innerHTML += `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nombre)}</option>`);
         selProv.value = savedProv;
     }
@@ -12023,7 +12474,7 @@ async function listarArticulos() {
     const selectCat = document.getElementById('filtro-articulo-categoria');
     const savedCat = selectCat.value;
     selectCat.innerHTML = '<option value="todas">Todas</option>';
-    categorias.forEach(c => selectCat.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
+    deduplicarPorNombre(categorias).forEach(c => selectCat.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selectCat.value = savedCat;
 }
 
@@ -12272,14 +12723,14 @@ async function cargarSelectoresArticulo() {
     }
     const savedCat = selCat.value;
     selCat.innerHTML = '<option value="">Seleccione...</option>';
-    categorias.forEach(c => selCat.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
+    deduplicarPorNombre(categorias).forEach(c => selCat.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     selCat.value = savedCat;
 
     const selSub = document.getElementById('articulo-subcategoria');
     const savedSub = selSub.value;
     const catId = selCat.value;
     selSub.innerHTML = '<option value="">Sin subcategoría</option>';
-    subcategorias.filter(s => String(s.categoriaId) === String(catId)).forEach(s => {
+    deduplicarPorNombre(subcategorias.filter(s => String(s.categoriaId) === String(catId))).forEach(s => {
         selSub.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)}</option>`;
     });
     selSub.value = savedSub;
@@ -12287,7 +12738,7 @@ async function cargarSelectoresArticulo() {
     const selProv = document.getElementById('articulo-proveedor');
     const savedProv = selProv.value;
     selProv.innerHTML = '<option value="">Seleccione...</option>';
-    proveedores.forEach(p => selProv.innerHTML += `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nombre)}</option>`);
+    deduplicarPorNombre(proveedores).forEach(p => selProv.innerHTML += `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nombre)}</option>`);
     selProv.value = savedProv;
 }
 
@@ -12324,7 +12775,7 @@ async function onCambioCategoriaArticulo() {
     const selSub = document.getElementById('articulo-subcategoria');
     const savedSub = selSub.value;
     selSub.innerHTML = '<option value="">Sin subcategoría</option>';
-    subcategorias.filter(s => String(s.categoriaId) === String(catId)).forEach(s => {
+    deduplicarPorNombre(subcategorias.filter(s => String(s.categoriaId) === String(catId))).forEach(s => {
         selSub.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.nombre)}</option>`;
     });
     selSub.value = savedSub;
@@ -12535,7 +12986,11 @@ async function poblarSelectTiposMovimientoV9() {
 
     const CANONICOS_ORDEN_V10 = ['ingreso', 'consumo', 'transferencia_interna', 'devolucion', 'baja', 'ajuste'];
     const orden = (t) => { const i = CANONICOS_ORDEN_V10.indexOf(t.valor); return i >= 0 ? i : CANONICOS_ORDEN_V10.length + (t.id || 0); };
-    const activos = tipos.filter(t => t && t.activo !== false).sort((a, b) => orden(a) - orden(b));
+    const valoresVistos = new Set();
+    const activos = tipos.filter(t => t && t.activo !== false)
+        // un mismo valor no se repite en el menú (sembrado doble); solo presentación
+        .filter(t => { const k = normalizarNombreCatalogo(t.valor); if (!k || valoresVistos.has(k)) return false; valoresVistos.add(k); return true; })
+        .sort((a, b) => orden(a) - orden(b));
     sel.innerHTML = '<option value="">Seleccione...</option>';
     activos.forEach(t => {
         sel.innerHTML += `<option value="${escapeHtml(t.valor)}" data-naturaleza="${escapeHtml(t.naturaleza || t.valor)}">${escapeHtml(t.label || t.valor)}${CANONICOS_ORDEN_V10.includes(t.valor) ? '' : ' ⚙'}</option>`;
@@ -12548,7 +13003,7 @@ async function poblarSelectTiposMovimientoV9() {
 // preservando el valor seleccionado si todavía existe.
 async function actualizarSelectoresUbicaciones() {
     const ubicaciones = await obtenerUbicacionesActivas();
-    const nombres = ubicaciones.map(u => u.nombre);
+    const nombres = deduplicarPorNombre(ubicaciones).map(u => u.nombre);
     const targets = [
         { el: document.getElementById('articulo-sector'), placeholder: 'Seleccione...' },
         { el: document.getElementById('movimiento-sector-ubicacion'), placeholder: 'Seleccione sector...' },
@@ -13854,7 +14309,7 @@ async function onCambioArticuloMovimiento() {
         const selTalle = document.getElementById('movimiento-talle');
         const savedTalle = selTalle.value;
         selTalle.innerHTML = '<option value="">Seleccione talle...</option>';
-        talles.forEach(t => selTalle.innerHTML += `<option value="${escapeHtml(t.id)}">${escapeHtml(t.nombre)}</option>`);
+        deduplicarPorNombre(talles).forEach(t => selTalle.innerHTML += `<option value="${escapeHtml(t.id)}">${escapeHtml(t.nombre)}</option>`);
         selTalle.value = savedTalle;
     } else {
         document.getElementById('movimiento-talle-group').style.display = 'none';
@@ -14471,7 +14926,7 @@ async function cargarSelectSubcategoria() {
     const sel = document.getElementById('subcategoria-categoria');
     const saved = sel.value;
     sel.innerHTML = '<option value="">Seleccione...</option>';
-    categorias.forEach(c => sel.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
+    deduplicarPorNombre(categorias).forEach(c => sel.innerHTML += `<option value="${escapeHtml(c.id)}">${escapeHtml(c.nombre)}</option>`);
     sel.value = saved;
 }
 
@@ -16449,7 +16904,7 @@ function poblarFiltrosInscripciones(competencias, categorias) {
         sel.value = [...sel.options].some(o => o.value === actual) ? actual : '';
     };
     completar(document.getElementById('filtro-competencia'), competencias, 'Todas las competencias');
-    completar(document.getElementById('filtro-categoria'), categorias, 'Todas las categorías');
+    completar(document.getElementById('filtro-categoria'), deduplicarCategorias(categorias), 'Todas las categorías');
 }
 
 async function listarInscripciones() {
@@ -16578,7 +17033,7 @@ async function poblarSelectoresInscripcion() {
     if (competenciaSel) {
         competenciaSel.addEventListener('change', async () => {
             const id = competenciaSel.value;
-            const filtradas = categorias.filter(c => {
+            const filtradas = deduplicarCategorias(categorias).filter(c => {
                 if (!id) return true;
                 const competencia = competencias.find(c2 => String(c2.id) === String(id));
                 if (!competencia || !competencia.categoriasPermitidas) return true;

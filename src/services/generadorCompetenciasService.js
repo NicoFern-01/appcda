@@ -17,6 +17,7 @@ export const MESES_NOMBRE = [
 ];
 
 const A_CONFIRMAR = 'A confirmar';
+const SUSPENDIDA = 'Suspendida';
 
 /** Mayúsculas, sin tildes, signos -> espacio y espacios colapsados. */
 export function normalizarLugar(s) {
@@ -32,9 +33,47 @@ export function normalizarCategoria(s) {
   return normalizarLugar(s).replace(/ /g, '');
 }
 
+/** Evento suspendido en el calendario (estado del parser o lugar 'Suspendida'). */
+function esEventoSuspendido(ev) {
+  return !!ev && (ev.estado === 'suspendida' || normalizarLugar(ev.lugar) === 'SUSPENDIDA');
+}
+
+// Un lugar 'Suspendida' tampoco es un lugar concreto: nunca completa una tarjeta pendiente.
 function esLugarAConfirmar(lugar) {
   const n = normalizarLugar(lugar);
-  return n === '' || n === 'A CONFIRMAR';
+  return n === '' || n === 'A CONFIRMAR' || n === 'SUSPENDIDA';
+}
+
+/**
+ * Domingos (días del mes) de un mes/año, p. ej. [6, 13, 20, 27]. Para que el usuario verifique
+ * a ojo que el año elegido coincide con el calendario.
+ */
+export function domingosDelMes(anio, mes0) {
+  const a = Number(anio), m = Number(mes0);
+  if (!Number.isInteger(a) || !Number.isInteger(m) || m < 0 || m > 11) return [];
+  const out = [];
+  for (let d = 1; d <= 31; d++) {
+    const dt = new Date(Date.UTC(a, m, d));
+    if (dt.getUTCMonth() !== m) break;
+    if (dt.getUTCDay() === 0) out.push(d);
+  }
+  return out;
+}
+
+/**
+ * Cuántas de las fechas (días de domingo distintos) que trae el calendario para el mes NO caen
+ * en domingo en el año elegido. `sospechoso` = más de la mitad.
+ */
+export function evaluarAnio(eventos, mes0, anio) {
+  const domingos = new Set(domingosDelMes(anio, mes0));
+  const dias = new Set();
+  for (const ev of Array.isArray(eventos) ? eventos : []) {
+    if (ev && Number(ev.mes) === Number(mes0) && Number.isInteger(Number(ev.domingo))) dias.add(Number(ev.domingo));
+  }
+  const total = dias.size;
+  let noDomingo = 0;
+  for (const d of dias) if (!domingos.has(d)) noDomingo++;
+  return { total, noDomingo, sospechoso: total > 0 && noDomingo * 2 > total };
 }
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -71,13 +110,17 @@ export function fechasDeFinDeSemana(anio, mes0, domingo) {
 
 /**
  * Resuelve el circuito por coincidencia del lugar con circuito.nombre / circuito.ubicacion.
- * Exacta o uno contiene al otro (mínimo 4 caracteres). Si hay coincidencias exactas se usan
- * solo esas. Devuelve { circuitoId: id | null, candidatos: [ids] }; id solo si hay 1 candidato.
- * NUNCA crea circuitos.
+ *  - EXACTA (nombre o ubicación normalizados iguales) y única => circuitoId asignado.
+ *  - PARCIAL (uno contiene al otro, mínimo 4 caracteres) => NO se asigna: circuitoId null y
+ *    circuitoSugerido = el candidato único (el usuario lo confirma).
+ *  - 0 o varios candidatos => circuitoId null y sin sugerido.
+ * Si hay coincidencias exactas se usan solo esas. NUNCA crea circuitos.
+ * Devuelve { circuitoId, circuitoSugerido, candidatos: [ids], coincidencia: 'exacta'|'parcial'|'varios'|'ninguna' }.
  */
 export function resolverCircuito(lugar, circuitos) {
   const l = normalizarLugar(lugar);
-  if (!l || l === 'A CONFIRMAR') return { circuitoId: null, candidatos: [] };
+  const vacio = { circuitoId: null, circuitoSugerido: null, candidatos: [], coincidencia: 'ninguna' };
+  if (!l || l === 'A CONFIRMAR' || l === 'SUSPENDIDA') return vacio;
   const exactos = [];
   const parciales = [];
   for (const c of Array.isArray(circuitos) ? circuitos : []) {
@@ -91,8 +134,23 @@ export function resolverCircuito(lugar, circuitos) {
     if (exacto) exactos.push(c.id);
     else if (parcial) parciales.push(c.id);
   }
-  const candidatos = exactos.length ? exactos : parciales;
-  return { circuitoId: candidatos.length === 1 ? candidatos[0] : null, candidatos };
+  const esExacta = exactos.length > 0;
+  const candidatos = esExacta ? exactos : parciales;
+  if (candidatos.length === 0) return vacio;
+  if (candidatos.length > 1) return { circuitoId: null, circuitoSugerido: null, candidatos, coincidencia: 'varios' };
+  if (esExacta) return { circuitoId: candidatos[0], circuitoSugerido: candidatos[0], candidatos, coincidencia: 'exacta' };
+  return { circuitoId: null, circuitoSugerido: candidatos[0], candidatos, coincidencia: 'parcial' };
+}
+
+/** Aviso (texto) para una resolución de circuito que NO quedó asignada; null si no hace falta. */
+function avisoCircuito(res, circuitos) {
+  if (res.coincidencia === 'exacta') return null;
+  if (res.coincidencia === 'parcial') {
+    const c = (Array.isArray(circuitos) ? circuitos : []).find((x) => x && String(x.id) === String(res.circuitoSugerido));
+    return `Coincidencia parcial: «${c ? c.nombre : res.circuitoSugerido}». Elegí el circuito para confirmarlo`;
+  }
+  if (res.coincidencia === 'varios') return `${res.candidatos.length} circuitos posibles: elegí uno.`;
+  return 'El lugar no coincide con ningún autódromo cargado: elegilo a mano.';
 }
 
 /** Id de la categoría cuyo nombre (o sigla/código) coincide con el del calendario; null si ninguna. */
@@ -129,14 +187,22 @@ export function agruparEventos(eventos, mes0, circuitos, categorias, anio = new 
     if (!catCal) continue;
     const fechas = fechasDeFinDeSemana(anio, mes0, ev.domingo);
     if (!fechas.valida) continue; // el día no existe en ese mes: no hay tarjeta posible
-    const aConfirmar = esLugarAConfirmar(ev.lugar);
+    const suspendida = esEventoSuspendido(ev);
+    const aConfirmar = esLugarAConfirmar(ev.lugar) || suspendida;
     const catNorm = normalizarCategoria(catCal);
-    const clave = aConfirmar
-      ? `${fechas.fechaFin}|A_CONFIRMAR|${catNorm}`
-      : `${fechas.fechaFin}|${normalizarLugar(ev.lugar)}`;
+    // Suspendida y 'A confirmar' no se agrupan: una propuesta por (domingo, categoría).
+    const clave = suspendida
+      ? `${fechas.fechaFin}|SUSPENDIDA|${catNorm}`
+      : aConfirmar
+        ? `${fechas.fechaFin}|A_CONFIRMAR|${catNorm}`
+        : `${fechas.fechaFin}|${normalizarLugar(ev.lugar)}`;
     let g = grupos.get(clave);
     if (!g) {
-      g = { clave, fechas, domingo: Number(ev.domingo), lugar: aConfirmar ? A_CONFIRMAR : String(ev.lugar).trim(), aConfirmar, cats: [], vistas: new Set() };
+      g = {
+        clave, fechas, domingo: Number(ev.domingo),
+        lugar: suspendida ? SUSPENDIDA : (aConfirmar ? A_CONFIRMAR : String(ev.lugar).trim()),
+        aConfirmar, suspendida, cats: [], vistas: new Set(),
+      };
       grupos.set(clave, g);
     }
     if (!g.vistas.has(catNorm)) { g.vistas.add(catNorm); g.cats.push(catCal); }
@@ -151,14 +217,13 @@ export function agruparEventos(eventos, mes0, circuitos, categorias, anio = new 
       if (id === null) sinResolver.push(nombre);
       else if (!ids.includes(id)) ids.push(id);
     }
-    const res = g.aConfirmar ? { circuitoId: null, candidatos: [] } : resolverCircuito(g.lugar, circuitos);
+    const res = g.aConfirmar
+      ? { circuitoId: null, circuitoSugerido: null, candidatos: [], coincidencia: 'ninguna' }
+      : resolverCircuito(g.lugar, circuitos);
     const advertencias = [];
+    if (g.suspendida) advertencias.push('Suspendida en el calendario.');
     if (g.fechas.advertencia) advertencias.push(g.fechas.advertencia);
-    if (!g.aConfirmar && res.circuitoId === null) {
-      advertencias.push(res.candidatos.length > 1
-        ? 'Varios autódromos coinciden con el lugar: elegí uno.'
-        : 'El lugar no coincide con ningún autódromo cargado: elegilo a mano.');
-    }
+    if (!g.aConfirmar && res.circuitoId === null) advertencias.push(avisoCircuito(res, circuitos));
     if (sinResolver.length) advertencias.push(`Categoría sin equivalente cargado: ${sinResolver.join(', ')}.`);
     propuestas.push({
       tipo: 'crear',
@@ -170,13 +235,15 @@ export function agruparEventos(eventos, mes0, circuitos, categorias, anio = new 
       fechaFin: g.fechas.fechaFin,
       lugar: g.lugar,
       aConfirmar: g.aConfirmar,
+      suspendida: g.suspendida,
       circuitoId: res.circuitoId,
-      circuitoSugerido: res.circuitoId,
+      circuitoSugerido: res.circuitoSugerido,
       circuitoCandidatos: res.candidatos,
+      coincidenciaCircuito: res.coincidencia,
       categoriasCalendario: g.cats.slice(),
       categoriasIds: ids,
       categoriasSinResolver: sinResolver,
-      nombre: nombreSugerido({ lugar: g.lugar, aConfirmar: g.aConfirmar, mes0, anio, categorias: g.cats }),
+      nombre: nombreSugerido({ lugar: g.lugar, aConfirmar: g.aConfirmar && !g.suspendida, mes0, anio, categorias: g.cats }),
       advertencias,
       existente: false,
     });
@@ -243,13 +310,10 @@ export function proponerCompletados(eventos, mes0, anio, competencias, circuitos
       nuevoLugar,
       claveNueva: `${fechas.fechaFin}|${normalizarLugar(nuevoLugar)}`,
       circuitoId: res.circuitoId,
-      circuitoSugerido: res.circuitoId,
+      circuitoSugerido: res.circuitoSugerido,
       circuitoCandidatos: res.candidatos,
-      advertencias: res.circuitoId === null
-        ? [res.candidatos.length > 1
-          ? 'Varios autódromos coinciden con el lugar: elegí uno.'
-          : 'El lugar no coincide con ningún autódromo cargado: elegilo a mano.']
-        : [],
+      coincidenciaCircuito: res.coincidencia,
+      advertencias: res.circuitoId === null ? [avisoCircuito(res, circuitos)] : [],
     });
   }
   return out;
@@ -335,6 +399,8 @@ export default {
   normalizarLugar,
   normalizarCategoria,
   fechasDeFinDeSemana,
+  domingosDelMes,
+  evaluarAnio,
   resolverCircuito,
   resolverCategoria,
   nombreSugerido,

@@ -682,7 +682,9 @@ export async function guardar(storeName, item) {
   if (storeName === 'pilotos') {
     try {
       // false = no se pudo (sin sesión/Firebase): el cambio queda solo en local.
-      const enNube = await sincronizarCambioPilotoEnNube({ guardado: item });
+      // Con límite: sin red, getDocs/commit quedaban colgados y el botón "Guardando..." no se liberaba.
+      // Al vencer el límite cae al catch (queda sync pendiente; el dato ya está en IndexedDB).
+      const enNube = await conLimiteNube(() => sincronizarCambioPilotoEnNube({ guardado: item }), `pilotos/${item.id}`);
       if (!enNube) marcarSyncPendiente();
     } catch (e) {
       console.warn('Firebase sync warning [pilotos]:', e);
@@ -968,12 +970,16 @@ export async function sincronizarFirebaseALocal(stores) {
       // "TypeError" sin mensaje y se veía como un `null` inútil. Se agrega
       // contexto para poder diagnosticar sin adivinar.
       _errorDescargaSync = true;
-      console.warn(`No se pudo descargar '${storeName}' desde Firestore:`, {
+      const detalleError = {
         mensaje: (e && e.message) || String(e),
         codigo: e && e.code,
         nombre: e && e.name,
         conSesion: !!(rt.auth && rt.auth.currentUser)
-      });
+      };
+      console.warn(
+        `No se pudo descargar '${storeName}' desde Firestore: ${detalleError.nombre || 'Error'}: ${detalleError.codigo || ''} ${detalleError.mensaje}`.replace(/\s+/g, ' ').trim(),
+        detalleError
+      );
     }
   }
   return total;

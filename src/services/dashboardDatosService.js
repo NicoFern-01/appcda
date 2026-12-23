@@ -126,6 +126,7 @@ export function normalizarMovimientos({ gastos, detalleGastos, rendiciones }) {
       categoriaId: g.categoriaId,
       competenciaId: g.competenciaId,
       concepto: typeof g.concepto === 'string' ? g.concepto.trim() : 'Sin concepto',
+      descripcion: typeof g.descripcion === 'string' ? g.descripcion : '',
     });
   });
   (Array.isArray(detalleGastos) ? detalleGastos : []).forEach((d) => {
@@ -142,6 +143,7 @@ export function normalizarMovimientos({ gastos, detalleGastos, rendiciones }) {
       montoBruto: monto,
       rendicion: rend,
       conceptoId: d.conceptoId,
+      descripcion: typeof d.descripcion === 'string' ? d.descripcion : '',
     });
   });
   return movs;
@@ -267,23 +269,38 @@ export function variacionInteranual(movs, claves) {
  */
 export function porCategoria(movs, { categorias, competencias }) {
   const cats = Array.isArray(categorias) ? categorias : [];
+  const acum = {};
+  cats.forEach((c) => { acum[c.nombre] = 0; });
+  acum[NOMBRE_GENERAL] = 0;
+  // Mismo orden de suma que antes de extraer asignarCategorias (el resultado es idéntico bit a bit).
+  asignarCategorias(movs, { categorias: cats, competencias }).forEach((a) => {
+    acum[a.categoriaClave] = (acum[a.categoriaClave] || 0) + a.monto;
+  });
+  return Object.keys(acum).filter((k) => acum[k] > 0).map((k) => [k, acum[k]]);
+}
+
+/**
+ * Asignación de cada movimiento a categorías deportivas: [{ mov, categoriaClave, monto }].
+ * La clave de categoría es su nombre (o 'General / Compartido'). Un movimiento puede generar varias
+ * filas: los repartidos entre las categorías de su competencia (monto / cantidad de categorías).
+ * Es la única fuente de verdad del gráfico de categorías y del filtro por categoría.
+ */
+export function asignarCategorias(movs, { categorias, competencias }) {
+  const cats = Array.isArray(categorias) ? categorias : [];
   const compPorId = new Map();
   (Array.isArray(competencias) ? competencias : []).forEach((c) => {
     const k = Number(c && c.id);
     if (!Number.isNaN(k) && !compPorId.has(k)) compPorId.set(k, c);
   });
-  const acum = {};
-  cats.forEach((c) => { acum[c.nombre] = 0; });
-  acum[NOMBRE_GENERAL] = 0;
-
-  const repartir = (comp, monto) => {
-    const parte = monto / comp.categoriasIds.length;
+  const out = [];
+  const repartir = (mov, comp) => {
+    const parte = mov.monto / comp.categoriasIds.length;
     comp.categoriasIds.forEach((catId) => {
       const cat = cats.find((c) => c.id === Number(catId));
-      if (cat) acum[cat.nombre] = (acum[cat.nombre] || 0) + parte;
-      else acum[NOMBRE_GENERAL] += parte;
+      out.push({ mov, categoriaClave: cat ? cat.nombre : NOMBRE_GENERAL, monto: parte });
     });
   };
+  const general = (mov) => out.push({ mov, categoriaClave: NOMBRE_GENERAL, monto: mov.monto });
 
   movs.forEach((m) => {
     if (m.tipo === 'gasto') {
@@ -295,47 +312,47 @@ export function porCategoria(movs, { categorias, competencias }) {
         catDirecta = cats.find((c) => c.nombre === cid);
       }
       if (catDirecta) {
-        acum[catDirecta.nombre] = (acum[catDirecta.nombre] || 0) + m.monto;
+        out.push({ mov: m, categoriaClave: catDirecta.nombre, monto: m.monto });
         return;
       }
-      if (cid === 'general') {
-        acum[NOMBRE_GENERAL] += m.monto;
-        return;
-      }
+      if (cid === 'general') return general(m);
       const comp = compPorId.get(Number(m.competenciaId));
-      if (comp && comp.categoriasIds && comp.categoriasIds.length > 0) {
-        repartir(comp, m.monto);
-        return;
-      }
-      acum[NOMBRE_GENERAL] += m.monto;
-      return;
+      if (comp && comp.categoriasIds && comp.categoriasIds.length > 0) return repartir(m, comp);
+      return general(m);
     }
     // detalle: rendición => competencia => categorías
-    if (!m.rendicion) {
-      acum[NOMBRE_GENERAL] += m.monto;
-      return;
-    }
+    if (!m.rendicion) return general(m);
     const comp = compPorId.get(Number(m.rendicion.competenciaId));
-    if (!comp || !comp.categoriasIds || comp.categoriasIds.length === 0) {
-      acum[NOMBRE_GENERAL] += m.monto;
-      return;
-    }
-    repartir(comp, m.monto);
+    if (!comp || !comp.categoriasIds || comp.categoriasIds.length === 0) return general(m);
+    return repartir(m, comp);
   });
+  return out;
+}
 
-  return Object.keys(acum).filter((k) => acum[k] > 0).map((k) => [k, acum[k]]);
+/** Nombre de concepto de un movimiento (clave del gráfico de conceptos y del filtro por concepto). */
+export function conceptoDeMov(m, conceptos) {
+  if (m.tipo === 'gasto') return m.concepto;
+  const lista = Array.isArray(conceptos) ? conceptos : [];
+  const conc = lista.find((c) => c.id === Number(m.conceptoId));
+  return conc ? conc.nombre.trim() : 'Sin concepto';
+}
+
+/** Id numérico de la competencia de un movimiento (gasto: la suya; detalle: la de su rendición) o null. */
+export function competenciaDeMov(m) {
+  const v = m.tipo === 'gasto' ? m.competenciaId : (m.rendicion ? m.rendicion.competenciaId : null);
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isNaN(n) ? null : n;
 }
 
 /** Top N conceptos por monto: [[concepto, monto], ...] de mayor a menor (solo monto > 0). */
 export function porConcepto(movs, conceptos, n = 5) {
-  const lista = Array.isArray(conceptos) ? conceptos : [];
   const acum = {};
   movs.forEach((m) => {
+    const k = conceptoDeMov(m, conceptos);
     if (m.tipo === 'gasto') {
-      acum[m.concepto] = (acum[m.concepto] || 0) + m.montoBruto;
+      acum[k] = (acum[k] || 0) + m.montoBruto;
     } else {
-      const conc = lista.find((c) => c.id === Number(m.conceptoId));
-      const k = conc ? conc.nombre.trim() : 'Sin concepto';
       acum[k] = (acum[k] || 0) + m.monto;
     }
   });
@@ -379,7 +396,88 @@ export function serieDiaria(movs, anio, mes) {
   return porDia;
 }
 
+// ---------- filtros cruzados (clic en los gráficos) ----------
+// filtros = { categoria: nombre|null, concepto: nombre|null, competenciaId: number|null }
+
+const hayValor = (v) => v !== null && v !== undefined;
+
+export function hayFiltros(filtros) {
+  const f = filtros || {};
+  return hayValor(f.categoria) || hayValor(f.concepto) || hayValor(f.competenciaId);
+}
+
+/**
+ * Aplica los filtros cruzados. Sin filtros activos devuelve el MISMO array (resultado idéntico al de hoy).
+ * `ignorar`: nombres de filtros a saltear (cada gráfico origen ignora su propio filtro).
+ * Filtro por categoría: opera sobre las asignaciones (asignarCategorias), no sobre el movimiento entero:
+ * devuelve copias del movimiento cuyo monto/montoBruto es lo asignado a esa categoría (`categoriaFiltrada`).
+ * ctx = { categorias, competencias, conceptos }.
+ */
+export function aplicarFiltros(movs, filtros, ctx, { ignorar = [] } = {}) {
+  const f = filtros || {};
+  const usa = (k) => hayValor(f[k]) && !ignorar.includes(k);
+  if (!usa('categoria') && !usa('concepto') && !usa('competenciaId')) return movs;
+  let r = movs;
+  if (usa('concepto')) r = r.filter((m) => conceptoDeMov(m, ctx && ctx.conceptos) === f.concepto);
+  if (usa('competenciaId')) r = r.filter((m) => competenciaDeMov(m) === Number(f.competenciaId));
+  if (usa('categoria')) {
+    const sumas = new Map();
+    asignarCategorias(r, { categorias: ctx && ctx.categorias, competencias: ctx && ctx.competencias }).forEach((a) => {
+      if (a.categoriaClave === f.categoria) sumas.set(a.mov, (sumas.get(a.mov) || 0) + a.monto);
+    });
+    r = r.filter((m) => sumas.has(m)).map((m) => {
+      const monto = sumas.get(m);
+      return { ...m, monto, montoBruto: monto, categoriaFiltrada: f.categoria };
+    });
+  }
+  return r;
+}
+
+/** Datos de presentación de un movimiento (drill-down y tabla de detalle). */
+export function describirMovimiento(m, ctx) {
+  const comps = (ctx && Array.isArray(ctx.competencias)) ? ctx.competencias : [];
+  let concepto;
+  if (m.tipo === 'gasto') {
+    concepto = (m.concepto || '').trim() || 'Sin concepto';
+  } else {
+    const lista = (ctx && Array.isArray(ctx.conceptos)) ? ctx.conceptos : [];
+    const conc = lista.find((c) => c.id === Number(m.conceptoId));
+    concepto = conc ? conc.nombre : 'Sin concepto';
+  }
+  const competenciaId = competenciaDeMov(m);
+  const comp = competenciaId === null ? null : comps.find((c) => Number(c.id) === competenciaId) || null;
+  return {
+    tipo: m.tipo === 'gasto' ? 'Gasto' : 'Detalle',
+    fecha: m.fecha,
+    concepto,
+    descripcion: (m.descripcion || '').trim() || '—',
+    monto: m.monto,
+    competenciaId,
+    competenciaExiste: !!comp,
+    competenciaNombre: competenciaId === null ? '' : (comp ? (comp.nombre || comp.codigo || `Competencia ${competenciaId}`) : `Competencia ${competenciaId}`),
+  };
+}
+
+/** Filas del detalle (ya filtradas), ordenadas por fecha descendente, con la(s) categoría(s) de cada una. */
+export function filasDetalle(movs, ctx) {
+  const catsDe = new Map();
+  const sinClon = movs.filter((m) => !m.categoriaFiltrada);
+  asignarCategorias(sinClon, { categorias: ctx && ctx.categorias, competencias: ctx && ctx.competencias }).forEach((a) => {
+    const l = catsDe.get(a.mov) || [];
+    if (!l.includes(a.categoriaClave)) l.push(a.categoriaClave);
+    catsDe.set(a.mov, l);
+  });
+  const filas = movs.map((m) => ({
+    ...describirMovimiento(m, ctx),
+    categoria: m.categoriaFiltrada ? m.categoriaFiltrada : (catsDe.get(m) || [NOMBRE_GENERAL]).join(', '),
+    _t: new Date(m.fecha).getTime(),
+  }));
+  filas.sort((a, b) => (b._t - a._t) || (b.monto - a.monto));
+  return filas.map(({ _t, ...resto }) => resto);
+}
+
 export default {
+  hayFiltros, aplicarFiltros, describirMovimiento, filasDetalle, asignarCategorias, conceptoDeMov, competenciaDeMov,
   MESES_COMPLETOS, MESES_ABREV, NOMBRE_GENERAL,
   claveDeFecha, desplazarClave, clavesDeAnio, normalizarSeleccion, describirPeriodo, tituloPeriodo,
   etiquetaMes, etiquetaMesLarga, crearResolvedorFechaDetalle, normalizarMovimientos,

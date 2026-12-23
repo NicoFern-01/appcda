@@ -118,9 +118,21 @@
                     </div>
                     <div class="dashboard-filtros" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                         <div id="dashboard-periodo" class="periodo-selector"></div>
-
+                        <label class="dash-comparar" for="dashboard-comparar">
+                            <span class="dash-comparar-texto">Comparar</span>
+                            <select id="dashboard-comparar" onchange="establecerCompararDashboard(this.value)">
+                                <option value="none">Sin comparar</option>
+                                <option value="yoy">Mismo período del año anterior</option>
+                            </select>
+                        </label>
+                        <button type="button" class="dash-btn" id="dashboard-ver-detalle" onclick="dashboardMostrarDetalle()" aria-controls="dash-detalle-card"><i class="fa-solid fa-table-list" aria-hidden="true"></i> Ver detalle</button>
                     </div>
                 </header>
+                <p id="dashboard-comparar-aviso" class="periodo-info" role="status" hidden></p>
+
+                <!-- Filtros cruzados activos (clic en los gráficos) -->
+                <div id="dash-filtros-chips" class="dash-filtros-chips" aria-live="polite" aria-label="Filtros activos" hidden></div>
+                <p id="dash-vacio-filtros" class="dash-vacio-filtros" role="status" hidden>Sin gastos para esta combinación</p>
 
                 <div class="stats-grid">
                     <div class="stat-card dashboard-link-card card--elevado card--interactivo card--entrada" id="stat-gasto-acumulado-card" role="button" tabindex="0" onclick="scrollToDetalleAcumuladoDashboard()" onkeydown="if(event.key==='Enter' || event.key===' ') scrollToDetalleAcumuladoDashboard();" title="Ir al detalle mes a mes del gasto acumulado" aria-controls="dash-acumulado-card">
@@ -167,8 +179,12 @@
                     <div class="chart-card">
                         <h3>Gastos por Categoría <span id="dash-cat-periodo" style="font-size:0.8rem; color:var(--text-secondary); font-weight:400;"></span></h3>
                         <div class="chart-container">
-                            <canvas id="chart-categorias"></canvas>
+                            <canvas id="chart-categorias" role="img" aria-label="Gráfico de anillo: gasto por categoría. Hacé clic en una porción para filtrar el dashboard; con teclado usá la lista Filtrar por categoría que está debajo."></canvas>
                         </div>
+                        <details class="dash-filtro-lista" id="dash-cat-filtro">
+                            <summary>Filtrar por categoría</summary>
+                            <div class="dash-filtro-botones" id="dash-cat-filtro-botones"></div>
+                        </details>
                     </div>
                     <div class="chart-card">
                         <h3>
@@ -179,7 +195,7 @@
                             </select>
                         </h3>
                         <div class="chart-container">
-                            <canvas id="chart-mensual"></canvas>
+                            <canvas id="chart-mensual" role="img" aria-label="Gráfico de línea: evolución del gasto en el período. Hacé clic en un punto para ver su desglose."></canvas>
                         </div>
                     </div>
                 </div>
@@ -188,8 +204,12 @@
                     <div class="chart-card" style="grid-column: 1 / -1;">
                         <h3>Top 5 Conceptos de Mayor Gasto <span id="dash-conc-periodo" style="font-size:0.8rem; color:var(--text-secondary); font-weight:400;"></span></h3>
                         <div class="chart-container" style="height: 260px;">
-                            <canvas id="chart-concepto"></canvas>
+                            <canvas id="chart-concepto" role="img" aria-label="Gráfico de barras: los cinco conceptos de mayor gasto. Hacé clic en una barra para filtrar el dashboard; con teclado usá la lista Filtrar por concepto que está debajo."></canvas>
                         </div>
+                        <details class="dash-filtro-lista" id="dash-conc-filtro">
+                            <summary>Filtrar por concepto</summary>
+                            <div class="dash-filtro-botones" id="dash-conc-filtro-botones"></div>
+                        </details>
                     </div>
                 </div>
 
@@ -214,6 +234,32 @@
                             <tbody id="dash-drilldown-body">
                                 <tr><td colspan="5" style="text-align:center;color:var(--text-secondary);">Hacé clic en un punto del gráfico de Evolución para ver el desglose.</td></tr>
                             </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- DETALLE: movimientos del período con los filtros activos -->
+                <div class="chart-card" id="dash-detalle-card" style="display:none;" role="region" aria-labelledby="dash-detalle-titulo">
+                    <h3 class="dash-detalle-cab">
+                        <span id="dash-detalle-titulo"><i class="fa-solid fa-table-list" aria-hidden="true"></i> Detalle de movimientos</span>
+                        <span id="dash-detalle-total" class="dash-detalle-total"></span>
+                        <button type="button" class="dash-btn" id="dash-detalle-cerrar" onclick="dashboardCerrarDetalle()" aria-label="Cerrar detalle (Escape)">Cerrar</button>
+                    </h3>
+                    <p id="dash-detalle-aviso" class="periodo-info" aria-live="polite"></p>
+                    <div class="table-responsive">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Tipo</th>
+                                    <th>Fecha</th>
+                                    <th>Concepto</th>
+                                    <th>Categoría</th>
+                                    <th>Competencia</th>
+                                    <th>Descripción</th>
+                                    <th style="text-align:right;">Monto</th>
+                                </tr>
+                            </thead>
+                            <tbody id="dash-detalle-body"></tbody>
                         </table>
                     </div>
                 </div>
@@ -1280,30 +1326,30 @@
                             <input type="text" id="penalidad-apellido" placeholder="Ej: Pérez" autocomplete="off" required>
                         </div>
                         <div class="form-group">
-                            <label for="penalidad-dni">DNI *</label>
-                            <input type="text" id="penalidad-dni" placeholder="Ej: 30123456" inputmode="numeric" autocomplete="off" required>
+                            <label for="penalidad-dni">DNI</label>
+                            <input type="text" id="penalidad-dni" placeholder="Ej: 30123456" inputmode="numeric" autocomplete="off">
                         </div>
                         <div class="form-group">
-                            <label for="penalidad-auto">Nro. de Auto *</label>
-                            <input type="number" id="penalidad-auto" min="0" placeholder="Ej: 12" required>
+                            <label for="penalidad-auto">Nro. de Auto</label>
+                            <input type="number" id="penalidad-auto" min="0" placeholder="Ej: 12">
                         </div>
                         <div class="form-group">
-                            <label for="penalidad-categoria">Categoría *</label>
-                            <input type="text" id="penalidad-categoria" placeholder="Ej: TC2000" autocomplete="off" required list="categorias-penalidad">
+                            <label for="penalidad-categoria">Categoría</label>
+                            <input type="text" id="penalidad-categoria" placeholder="Ej: TC2000" autocomplete="off" list="categorias-penalidad">
                             <datalist id="categorias-penalidad"></datalist>
                         </div>
                         <div class="form-group">
-                            <label for="penalidad-sancion">Sanción *</label>
+                            <label for="penalidad-sancion">Sanción</label>
                             <div class="input-con-gear">
-                                <input type="text" id="penalidad-sancion" list="tipos-sancion" placeholder="Escriba o seleccione una sanción..." autocomplete="off" required>
+                                <input type="text" id="penalidad-sancion" list="tipos-sancion" placeholder="Escriba o seleccione una sanción..." autocomplete="off">
                                 <button type="button" class="action-btn gear-btn admin-only" onclick="abrirModalTiposSancion()" title="Gestionar tipos de sanción (Admin)"><i class="fa-solid fa-gear"></i></button>
                             </div>
                             <datalist id="tipos-sancion"></datalist>
                             <small style="color:var(--text-secondary);">Sugerencias del catálogo, o escriba libremente.</small>
                         </div>
                         <div class="form-group">
-                            <label for="penalidad-fecha-inicio">Fecha de Inicio *</label>
-                            <input type="date" id="penalidad-fecha-inicio" required>
+                            <label for="penalidad-fecha-inicio">Fecha de Inicio</label>
+                            <input type="date" id="penalidad-fecha-inicio">
                         </div>
                         <div class="form-group">
                             <label for="penalidad-fecha-fin">Fecha de Fin</label>
@@ -1311,8 +1357,8 @@
                             <small style="color:var(--text-secondary);">Vacía = sanción aún vigente.</small>
                         </div>
                         <div class="form-group full-width">
-                            <label for="penalidad-motivo">Motivo de la sanción *</label>
-                            <textarea id="penalidad-motivo" rows="4" placeholder="Detalle completo del motivo de la sanción..." required></textarea>
+                            <label for="penalidad-motivo">Motivo de la sanción</label>
+                            <textarea id="penalidad-motivo" rows="4" placeholder="Detalle completo del motivo de la sanción..."></textarea>
                         </div>
                         <div class="form-group full-width">
                             <label for="penalidad-enlace">Documentación adjunta (enlace externo)</label>
@@ -1912,15 +1958,18 @@
             <div class="gen-comp-controles">
                 <div class="form-group">
                     <label for="gen-comp-anio">Año</label>
-                    <input type="number" id="gen-comp-anio" min="2000" max="2100" step="1">
+                    <input type="number" id="gen-comp-anio" min="2000" max="2100" step="1" oninput="generadorActualizarDomingos()">
                 </div>
                 <div class="form-group">
                     <label for="gen-comp-mes">Mes</label>
-                    <select id="gen-comp-mes"></select>
+                    <select id="gen-comp-mes" onchange="generadorActualizarDomingos()"></select>
                 </div>
                 <button type="button" id="gen-comp-cargar" class="btn" onclick="generadorCargar(false)">Cargar calendario</button>
                 <button type="button" id="gen-comp-recargar" class="btn btn-secondary" onclick="generadorCargar(true)">Recargar calendario</button>
             </div>
+            <p id="gen-comp-domingos" class="gen-comp-domingos"></p>
+            <p class="gen-comp-ayuda">La fecha de inicio se propone como el viernes anterior al domingo del calendario. Podés cambiar la fecha de inicio y la de fin de cada tarjeta antes de crearla.</p>
+            <p id="gen-comp-aviso-anio" class="gen-comp-aviso-anio" role="alert" hidden></p>
             <p id="gen-comp-estado" class="gen-comp-estado" role="status" aria-live="polite"></p>
             <div id="gen-comp-lista"></div>
             <div class="modal-footer">
@@ -3167,27 +3216,27 @@
                         <input type="text" id="editar-penalidad-apellido" placeholder="Ej: Pérez" autocomplete="off" required>
                     </div>
                     <div class="form-group">
-                        <label for="editar-penalidad-dni">DNI *</label>
-                        <input type="text" id="editar-penalidad-dni" placeholder="Ej: 30123456" inputmode="numeric" autocomplete="off" required>
+                        <label for="editar-penalidad-dni">DNI</label>
+                        <input type="text" id="editar-penalidad-dni" placeholder="Ej: 30123456" inputmode="numeric" autocomplete="off">
                     </div>
                     <div class="form-group">
-                        <label for="editar-penalidad-auto">Nro. de Auto *</label>
-                        <input type="number" id="editar-penalidad-auto" min="0" placeholder="Ej: 12" required>
+                        <label for="editar-penalidad-auto">Nro. de Auto</label>
+                        <input type="number" id="editar-penalidad-auto" min="0" placeholder="Ej: 12">
                     </div>
                     <div class="form-group">
-                        <label for="editar-penalidad-categoria">Categoría *</label>
-                        <input type="text" id="editar-penalidad-categoria" placeholder="Ej: TC2000" autocomplete="off" required list="categorias-penalidad">
+                        <label for="editar-penalidad-categoria">Categoría</label>
+                        <input type="text" id="editar-penalidad-categoria" placeholder="Ej: TC2000" autocomplete="off" list="categorias-penalidad">
                     </div>
                     <div class="form-group">
-                        <label for="editar-penalidad-sancion">Sanción *</label>
+                        <label for="editar-penalidad-sancion">Sanción</label>
                         <div class="input-con-gear">
-                            <input type="text" id="editar-penalidad-sancion" list="tipos-sancion" placeholder="Escriba o seleccione una sanción..." autocomplete="off" required>
+                            <input type="text" id="editar-penalidad-sancion" list="tipos-sancion" placeholder="Escriba o seleccione una sanción..." autocomplete="off">
                             <button type="button" class="action-btn gear-btn admin-only" onclick="abrirModalTiposSancion()" title="Gestionar tipos de sanción (Admin)"><i class="fa-solid fa-gear"></i></button>
                         </div>
                     </div>
                     <div class="form-group">
-                        <label for="editar-penalidad-fecha-inicio">Fecha de Inicio *</label>
-                        <input type="date" id="editar-penalidad-fecha-inicio" required>
+                        <label for="editar-penalidad-fecha-inicio">Fecha de Inicio</label>
+                        <input type="date" id="editar-penalidad-fecha-inicio">
                     </div>
                     <div class="form-group">
                         <label for="editar-penalidad-fecha-fin">Fecha de Fin</label>
@@ -3195,8 +3244,8 @@
                         <small style="color:var(--text-secondary);">Vacía = sanción aún vigente.</small>
                     </div>
                     <div class="form-group full-width">
-                        <label for="editar-penalidad-motivo">Motivo de la sanción *</label>
-                        <textarea id="editar-penalidad-motivo" rows="3" placeholder="Detalle completo del motivo de la sanción..." required></textarea>
+                        <label for="editar-penalidad-motivo">Motivo de la sanción</label>
+                        <textarea id="editar-penalidad-motivo" rows="3" placeholder="Detalle completo del motivo de la sanción..."></textarea>
                     </div>
                     <div class="form-group full-width">
                         <label for="editar-penalidad-enlace">Enlace a Documentos / Drive (PDFs, planillas, etc.)</label>
