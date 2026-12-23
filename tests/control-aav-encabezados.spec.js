@@ -308,7 +308,8 @@ test.describe('Funcion control AAV — encabezados por palabras', () => {
     await expect(aviso).toBeVisible();
     await expect(aviso).toContainText('WEB: no se encontró la columna de importe');
     await expect(aviso).toContainText('Columnas usadas');
-    await expect(aviso).toContainText('nombre = "Nombre del Piloto"');
+    // El recuadro ahora es una tabla: la fila de WEB debe mostrar la columna "Nombre del Piloto" como nombre.
+    await expect(aviso.locator('tbody tr', { hasText: 'WEB' })).toContainText('Nombre del Piloto');
     await expect(page.locator('#aav-mensaje')).toContainText('Control finalizado');
   });
 });

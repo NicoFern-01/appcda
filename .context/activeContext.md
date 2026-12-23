@@ -2,6 +2,16 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 23/12/2026 (d): interruptor sin saltos + selector de correo en Designaciones
+- Causa del interruptor brusco: `html.theme-swap *{transition:none!important}` anulaba la animación del slider al cambiar de tema. styles.css: excepción con mayor especificidad para `.theme-slider` y el contenedor. (El círculo verde que veía el usuario era la versión desplegada anterior.)
+- Designaciones: `#designaciones-proveedor-mail` (mailto / Gmail / Outlook / Microsoft 365 / Yahoo web), recordado en localStorage `cda_designaciones_proveedor_mail` (0 Firebase). Webmail abre ventana de redacción con bcc/asunto/cuerpo; si el texto supera 1800 caracteres se copia al portapapeles y el cuerpo trae nota + enlace (individual y mensual). Archivos: designacionesPersonalService.js, index.html, styles.css, tests/correo-y-tema.spec.js (nuevo, 2/2 ok); designaciones-personal 3/3 ok.
+
+## Sesión 23/12/2026 (c): interruptor de tema elástico y aviso del informe AAV más claro
+- styles.css: `.theme-slider` con transición elástica (resorte, estirado al presionar, focus-visible, prefers-reduced-motion); se quitó el fondo verde y el círculo blanco interior del estado activo.
+- app.js `mostrarAvisosAav`: advertencias reales en bloque ámbar "Atención: el control se hizo, pero faltan datos"; "Columnas usadas en cada archivo" como tabla (Archivo | Factura | Fecha de pago | Importe | Nombre del piloto), "No encontrada" resaltada. index.html: `#aav-avisos` usa clase `.aav-avisos` (sin estilo inline).
+- tests/control-aav-encabezados.spec.js (~l.311): la aserción de UI pasó de buscar el texto `nombre = "..."` a buscar la fila WEB de la tabla con "Nombre del Piloto" (los tests de servicio sobre `r.mapeo` no cambiaron).
+- Verificado con capturas (desktop/móvil). Costo Firebase: 0.
+
 ## Sesión 23/12/2026: generador de tarjetas respeta el calendario (CSV, suspendida, circuito, año, categorías) (sin ejecutar tests)
 - Nuevo `src/services/csvUtil.js` (`leerCSV`, RFC 4180: comillas, `""`, comas/saltos dentro de comillas, CRLF/LF/CR, BOM; expuesto como `__CDA_MODULES__.csvUtil` en `src/main.js`). `parsearCalendarioCSV` (app.js) itera filas ya separadas (si el módulo no cargó, cae al `split` anterior). Sin comillas el resultado es idéntico. `FRASES_IGNORAR` se mantiene: ahora se evalúa sobre las celdas unidas con coma (sin cambio práctico).
 - SUSPENDIDA: el parser da `{lugar:'Suspendida', estado:'suspendida'}` (ya no 'A confirmar'). Calendario anual la muestra como 'Suspendida' (clase `cal-badge-suspendida`, rojo itálica). Generador: propuesta propia por (domingo, categoría) con clave `...|SUSPENDIDA|cat`, `suspendida:true`, destildada por defecto, etiqueta "Suspendida en el calendario"; su lugar nunca completa un pendiente.

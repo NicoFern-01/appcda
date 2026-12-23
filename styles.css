@@ -38,6 +38,15 @@
 
 
 /* ==================== SWAP DE TEMA SIN PARPADEO ==================== */
+/* El interruptor de tema conserva su animación elástica durante el cambio
+   (mayor especificidad que la regla de abajo, ambas con !important). */
+html.theme-swap .theme-switch-container .theme-slider {
+    transition: transform 0.55s cubic-bezier(0.34, 1.56, 0.64, 1), width 0.25s ease !important;
+}
+html.theme-swap .theme-switch-container {
+    transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
 /* Mientras se cambia el tema se añade .theme-swap a <html>. Esa clase anula
    TODA transición (declarada con !important) para que fondos, textos y bordes
    cambien de golpe. Sin esto, --transition: all 0.3s anima decenas de elementos
@@ -85,26 +94,27 @@ html.theme-swap, html.theme-swap *, html.theme-swap *::before, html.theme-swap *
     height: 24px;
     border-radius: 50%;
     background-color: #ffffff;
-    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    /* Botón elástico: rebasa un poco el destino y vuelve (resorte). */
+    transition: transform 0.55s cubic-bezier(0.34, 1.56, 0.64, 1), width 0.25s ease;
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
     pointer-events: none;
 }
 
 .theme-switch-container input:checked + .theme-slider {
     transform: translateX(26px);
-    background-color: #22c55e;
 }
 
-.theme-switch-container input:checked + .theme-slider::after {
-    content: '';
-    position: absolute;
-    top: 5px;
-    left: 5px;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background-color: #ffffff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+/* Al presionar, la perilla se estira como un elástico (y en el lado derecho queda pegada al borde). */
+.theme-switch-container:active .theme-slider { width: 32px; }
+.theme-switch-container:active input:checked + .theme-slider { transform: translateX(18px); }
+
+.theme-switch-container input:focus-visible + .theme-slider {
+    outline: 2px solid var(--accent-blue, #3b82f6);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .theme-slider { transition: transform 0.01s linear, width 0.01s linear; }
 }
 
 
@@ -4110,6 +4120,22 @@ input[type="file"]:hover {
 .periodo-mes-vacio { opacity: 0.5; }
 .periodo-vacio { color: var(--text-secondary); margin: 0; }
 .periodo-pie { display: flex; justify-content: flex-end; gap: 0.5rem; padding: 0.6rem 0.75rem; border-top: 1px solid var(--border-color); }
+/* Control AAV: recuadro de columnas usadas (neutro) + alerta de avisos (ámbar solo si hay avisos). */
+.aav-avisos { margin: 0 0 0.75rem; padding: 0.85rem 1rem; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); font-size: 0.9rem; }
+.aav-avisos[hidden] { display: none; }
+.aav-aviso-alerta { margin: 0 0 0.9rem; padding: 0.65rem 0.85rem; border: 1px solid rgba(245, 158, 11, 0.55); border-left-width: 4px; border-radius: 8px; background: rgba(245, 158, 11, 0.12); }
+.aav-aviso-alerta ul { margin: 0.35rem 0 0 1.1rem; padding: 0; }
+.aav-aviso-alerta li { margin: 0.15rem 0; }
+.aav-columnas-titulo { display: block; }
+.aav-columnas-ayuda { margin: 0.2rem 0 0.6rem; color: var(--text-secondary); font-size: 0.85rem; }
+.aav-columnas-scroll { overflow-x: auto; }
+.aav-columnas-tabla { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.aav-columnas-tabla th, .aav-columnas-tabla td { padding: 0.4rem 0.6rem; text-align: left; border-bottom: 1px solid var(--border-color); vertical-align: top; }
+.aav-columnas-tabla thead th { color: var(--text-secondary); font-weight: 600; white-space: nowrap; }
+.aav-columnas-tabla tbody th { white-space: nowrap; font-weight: 700; }
+.aav-columnas-tabla tbody tr:last-child th, .aav-columnas-tabla tbody tr:last-child td { border-bottom: 0; }
+.aav-columna-faltante { color: #f59e0b; font-style: italic; }
+.aav-columnas-lista { margin: 0 0 0 1.1rem; padding: 0; }
 .periodo-panel input[type="checkbox"] { width: 18px !important; height: 18px !important; min-width: 18px; min-height: 0 !important; padding: 0 !important; margin: 0; flex: none; }
 .periodo-info { margin: 0.5rem 0 0; font-size: 0.85rem; color: var(--text-secondary); }
 /* Dashboard: el selector va a la derecha del encabezado, el panel se abre hacia la izquierda */

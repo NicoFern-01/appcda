@@ -6374,22 +6374,85 @@ function mostrarAvisosAav(advertencias, mapeos) {
     const avisos = Array.isArray(advertencias) ? advertencias : [];
     const mapas = Array.isArray(mapeos) ? mapeos : [];
     if (!avisos.length && !mapas.length) { el.hidden = true; return; }
-    const agregar = (titulo, lista) => {
-        if (!lista.length) return;
+    el.className = 'aav-avisos';
+
+    // 1) Avisos reales (faltan datos): bloque de alerta, solo si los hay.
+    if (avisos.length) {
+        const alerta = document.createElement('div');
+        alerta.className = 'aav-aviso-alerta';
         const h = document.createElement('strong');
-        h.textContent = titulo;
-        el.appendChild(h);
+        h.textContent = 'Atención: el control se hizo, pero faltan datos';
+        alerta.appendChild(h);
         const ul = document.createElement('ul');
-        ul.style.cssText = 'margin:0.25rem 0 0.5rem 1.25rem;padding:0;';
-        lista.forEach(t => {
+        avisos.forEach(t => {
             const li = document.createElement('li');
             li.textContent = String(t);
             ul.appendChild(li);
         });
-        el.appendChild(ul);
-    };
-    agregar(avisos.length ? 'Avisos: el control corrió, pero faltan datos' : '', avisos);
-    agregar('Columnas usadas en cada archivo (verificá que sean las correctas)', mapas);
+        alerta.appendChild(ul);
+        el.appendChild(alerta);
+    }
+
+    // 2) Columnas usadas: tabla Archivo | Factura | Fecha | Importe | Nombre.
+    if (mapas.length) {
+        const titulo = document.createElement('strong');
+        titulo.className = 'aav-columnas-titulo';
+        titulo.textContent = 'Columnas usadas en cada archivo';
+        el.appendChild(titulo);
+        const ayuda = document.createElement('p');
+        ayuda.className = 'aav-columnas-ayuda';
+        ayuda.textContent = 'Es la columna de cada archivo que se tomó para cada dato. Si alguna no es la correcta, esa comparación no es confiable.';
+        el.appendChild(ayuda);
+
+        // Cada descripción viene como: `Archivo: factura = "X", fecha = "Y", importe = "Z", nombre = "W"`.
+        const separar = (texto) => {
+            const m = /^(.*?): factura = (.*?), fecha = (.*?), importe = (.*?), nombre = (.*)$/.exec(String(texto));
+            return m ? { archivo: m[1], factura: m[2], fecha: m[3], importe: m[4], nombre: m[5] } : null;
+        };
+        const filas = mapas.map(separar);
+        if (filas.every(Boolean)) {
+            const cont = document.createElement('div');
+            cont.className = 'aav-columnas-scroll';
+            const tabla = document.createElement('table');
+            tabla.className = 'aav-columnas-tabla';
+            const thead = document.createElement('thead');
+            const trh = document.createElement('tr');
+            ['Archivo', 'Factura', 'Fecha de pago', 'Importe', 'Nombre del piloto'].forEach(t => {
+                const th = document.createElement('th');
+                th.scope = 'col';
+                th.textContent = t;
+                trh.appendChild(th);
+            });
+            thead.appendChild(trh);
+            tabla.appendChild(thead);
+            const tbody = document.createElement('tbody');
+            filas.forEach(f => {
+                const tr = document.createElement('tr');
+                [f.archivo, f.factura, f.fecha, f.importe, f.nombre].forEach((valor, i) => {
+                    const td = document.createElement(i === 0 ? 'th' : 'td');
+                    if (i === 0) td.scope = 'row';
+                    const noHallada = /^\(no encontrad[ao]\)$/.test(valor);
+                    td.textContent = noHallada ? 'No encontrada' : valor.replace(/"/g, '');
+                    if (noHallada) td.className = 'aav-columna-faltante';
+                    tr.appendChild(td);
+                });
+                tbody.appendChild(tr);
+            });
+            tabla.appendChild(tbody);
+            cont.appendChild(tabla);
+            el.appendChild(cont);
+        } else {
+            // Formato inesperado: se muestra la descripción tal cual, sin perder información.
+            const ul = document.createElement('ul');
+            ul.className = 'aav-columnas-lista';
+            mapas.forEach(t => {
+                const li = document.createElement('li');
+                li.textContent = String(t);
+                ul.appendChild(li);
+            });
+            el.appendChild(ul);
+        }
+    }
     el.hidden = false;
 }
 

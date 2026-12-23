@@ -295,6 +295,7 @@ function renderizarVista() {
   if (!raiz) return;
   establecerAccesos();
   inicializarFiltros(raiz);
+  inicializarProveedorMail(raiz);
   const lista = raiz.querySelector('#designaciones-list');
   lista.replaceChildren();
 
@@ -374,12 +375,66 @@ function destinatariosBcc() {
   return estado.correos.map((correo) => correo.email).filter(Boolean).join(',');
 }
 
+const CLAVE_PROVEEDOR_MAIL = 'cda_designaciones_proveedor_mail';
+const PROVEEDORES_MAIL = {
+  mailto: null,
+  gmail: (p) => `https://mail.google.com/mail/?view=cm&fs=1&bcc=${p.bcc}&su=${p.asunto}&body=${p.cuerpo}`,
+  outlook: (p) => `https://outlook.live.com/mail/0/deeplink/compose?bcc=${p.bcc}&subject=${p.asunto}&body=${p.cuerpo}`,
+  office365: (p) => `https://outlook.office.com/mail/deeplink/compose?bcc=${p.bcc}&subject=${p.asunto}&body=${p.cuerpo}`,
+  yahoo: (p) => `https://compose.mail.yahoo.com/?bcc=${p.bcc}&subject=${p.asunto}&body=${p.cuerpo}`
+};
+
+function proveedorMailActual() {
+  const select = obtenerRaiz().querySelector('#designaciones-proveedor-mail');
+  const valor = select ? select.value : '';
+  return Object.prototype.hasOwnProperty.call(PROVEEDORES_MAIL, valor) ? valor : 'mailto';
+}
+
+// Recuerda la cuenta elegida en este equipo (localStorage: no usa Firebase).
+function inicializarProveedorMail(raiz) {
+  const select = raiz.querySelector('#designaciones-proveedor-mail');
+  if (!select || select.dataset.listo) return;
+  select.dataset.listo = '1';
+  let guardado = '';
+  try { guardado = localStorage.getItem(CLAVE_PROVEEDOR_MAIL) || ''; } catch (e) { guardado = ''; }
+  if (Object.prototype.hasOwnProperty.call(PROVEEDORES_MAIL, guardado)) select.value = guardado;
+  select.addEventListener('change', () => {
+    try { localStorage.setItem(CLAVE_PROVEEDOR_MAIL, select.value); } catch (e) { /* sin almacenamiento */ }
+  });
+}
+
+// Los webmail tienen tope de largo de URL: si el texto es largo se copia al portapapeles.
+const LIMITE_CUERPO_MAIL = 1800;
+
 function abrirMail(asunto, cuerpo) {
-  const parametros = new URLSearchParams();
-  parametros.set('bcc', destinatariosBcc());
-  parametros.set('subject', asunto);
-  parametros.set('body', cuerpo);
-  window.location.href = `mailto:?${parametros.toString()}`;
+  const proveedor = proveedorMailActual();
+  const armar = PROVEEDORES_MAIL[proveedor];
+  if (!armar) {
+    const parametros = new URLSearchParams();
+    parametros.set('bcc', destinatariosBcc());
+    parametros.set('subject', asunto);
+    parametros.set('body', cuerpo);
+    window.location.href = `mailto:?${parametros.toString()}`;
+    return;
+  }
+  const url = armar({
+    bcc: encodeURIComponent(destinatariosBcc()),
+    asunto: encodeURIComponent(asunto),
+    cuerpo: encodeURIComponent(cuerpo)
+  });
+  const ventana = window.open(url, '_blank', 'noopener');
+  if (!ventana) notificar('El navegador bloqueó la ventana del correo. Permití las ventanas emergentes para este sitio.', 'error');
+}
+
+// Arma el cuerpo; si es largo lo copia y deja una nota para pegarlo (Ctrl+V).
+async function abrirMailConTexto(asunto, texto, notaLarga) {
+  if (texto.length > LIMITE_CUERPO_MAIL) {
+    await copiarAlPortapapeles(texto);
+    abrirMail(asunto, notaLarga);
+    notificar('El detalle se copió al portapapeles, pegalo en el cuerpo del correo (Ctrl+V)');
+    return;
+  }
+  abrirMail(asunto, texto);
 }
 
 function fechaParaAsunto(fecha) {
@@ -393,9 +448,10 @@ async function enviarMailCompetencia(id) {
   if (!tienePermiso('crear')) throw new Error('No tenés permisos para enviar notificaciones.');
   if (estado.correos.length === 0) throw new Error('Agregá al menos un destinatario en la Lista de Correo.');
   const competencia = competenciaDeAccion(id);
-  abrirMail(
+  await abrirMailConTexto(
     `Designación de Personal - ${competencia.nombre || 'Competencia'} (${fechaVisual(competencia.fechaInicio)})`,
-    armarResumenIndividual(competencia)
+    armarResumenIndividual(competencia),
+    `El detalle de las designaciones se copió al portapapeles.\n\nAcceso:\n${enlaceDirecto('competenciaId', idComoTexto(competencia.id))}`
   );
 }
 
@@ -439,13 +495,11 @@ async function enviarMailMensual() {
   if (!tienePermiso('crear')) throw new Error('No tenés permisos para enviar notificaciones.');
   if (estado.correos.length === 0) throw new Error('Agregá al menos un destinatario en la Lista de Correo.');
   const resumen = armarResumenMensual();
-  if (resumen.texto.length > 1800) {
-    await copiarAlPortapapeles(resumen.texto);
-    abrirMail(resumen.asunto, `El detalle mensual se copió al portapapeles.\n\nAcceso al mes:\n${resumen.link}`);
-    notificar('El detalle mensual se copió al portapapeles, pegalo en el cuerpo del correo (Ctrl+V)');
-    return;
-  }
-  abrirMail(resumen.asunto, resumen.texto);
+  await abrirMailConTexto(
+    resumen.asunto,
+    resumen.texto,
+    `El detalle mensual se copió al portapapeles.\n\nAcceso al mes:\n${resumen.link}`
+  );
 }
 
 async function asignarPersonal(formulario) {

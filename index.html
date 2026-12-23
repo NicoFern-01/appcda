@@ -327,9 +327,17 @@
                         </select>
                     </div>
                     <div class="designaciones-month-actions" data-write-only hidden>
-                        <span class="designaciones-action-label">Enviar Copia Mensual:</span>
+                        <label class="designaciones-action-label" for="designaciones-proveedor-mail">Enviar con:</label>
+                        <select id="designaciones-proveedor-mail" aria-label="Servicio de correo para enviar designaciones">
+                            <option value="mailto">Programa de correo del equipo</option>
+                            <option value="gmail">Gmail (web)</option>
+                            <option value="outlook">Outlook / Hotmail (web)</option>
+                            <option value="office365">Outlook Microsoft 365 (web)</option>
+                            <option value="yahoo">Yahoo Mail (web)</option>
+                        </select>
+                        <span class="designaciones-action-label">Copia Mensual:</span>
                         <button type="button" class="btn btn-secondary" data-action="mail-month">
-                            <i class="fa-solid fa-envelope"></i> Abrir en Cliente de Correo
+                            <i class="fa-solid fa-envelope"></i> Abrir en el correo elegido
                         </button>
                         <button type="button" class="btn btn-secondary" data-action="copy-month">
                             <i class="fa-solid fa-copy"></i> Copiar Resumen Mensual
@@ -1614,7 +1622,7 @@
 
                 <p id="aav-mensaje" role="status" aria-live="polite" style="margin:0.75rem 0;color:var(--text-secondary);"></p>
 
-                <div id="aav-avisos" role="status" aria-live="polite" hidden style="margin:0 0 0.75rem;padding:0.75rem 1rem;border:1px solid #f59e0b;border-left-width:4px;border-radius:8px;background:#fffbeb;color:#78350f;font-size:0.9rem;"></div>
+                <div id="aav-avisos" class="aav-avisos" role="status" aria-live="polite" hidden></div>
 
                 <div id="aav-kpis" class="aav-kpi-grid"></div>
 
