@@ -117,24 +117,7 @@
                         <p class="page-subtitle">Monitoreo de costos y competencias en tiempo real</p>
                     </div>
                     <div class="dashboard-filtros" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-                        <label for="dashboard-anio" style="font-size:0.85rem; color:var(--text-secondary);">Año</label>
-                        <select id="dashboard-anio" style="font-size:0.9rem;" onchange="dashboardDirty=true; renderDashboard();"></select>
-                        <label for="dashboard-mes" style="font-size:0.85rem; color:var(--text-secondary);">Mes</label>
-                        <select id="dashboard-mes" style="font-size:0.9rem;" onchange="dashboardDirty=true; renderDashboard();">
-                            <option value="all">Todo el año</option>
-                            <option value="1">Enero</option>
-                            <option value="2">Febrero</option>
-                            <option value="3">Marzo</option>
-                            <option value="4">Abril</option>
-                            <option value="5">Mayo</option>
-                            <option value="6">Junio</option>
-                            <option value="7">Julio</option>
-                            <option value="8">Agosto</option>
-                            <option value="9">Septiembre</option>
-                            <option value="10">Octubre</option>
-                            <option value="11">Noviembre</option>
-                            <option value="12">Diciembre</option>
-                        </select>
+                        <div id="dashboard-periodo" class="periodo-selector"></div>
 
                     </div>
                 </header>
@@ -1000,7 +983,7 @@
                     </div>
                 </header>
 
-                <div class="table-card" style="margin-bottom:1.5rem;">
+                <div class="table-card" style="margin-bottom:1.5rem;overflow:visible;position:relative;z-index:5;">
                     <div class="inv-filters">
                         <div class="form-group">
                             <label for="estadisticas-filtro-competencia">Competencia</label>
@@ -1009,30 +992,11 @@
                             </select>
                         </div>
                         <div class="form-group">
-                            <label for="estadisticas-filtro-mes">Mes</label>
-                            <select id="estadisticas-filtro-mes" onchange="listarEstadisticasPersonal()">
-                                <option value="todos">Todos los meses</option>
-                                <option value="1">Enero</option>
-                                <option value="2">Febrero</option>
-                                <option value="3">Marzo</option>
-                                <option value="4">Abril</option>
-                                <option value="5">Mayo</option>
-                                <option value="6">Junio</option>
-                                <option value="7">Julio</option>
-                                <option value="8">Agosto</option>
-                                <option value="9">Septiembre</option>
-                                <option value="10">Octubre</option>
-                                <option value="11">Noviembre</option>
-                                <option value="12">Diciembre</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label for="estadisticas-filtro-ano">Año</label>
-                            <select id="estadisticas-filtro-ano" onchange="listarEstadisticasPersonal()">
-                                <option value="todos">Todos los años</option>
-                            </select>
+                            <label id="estadisticas-periodo-label">Período</label>
+                            <div id="estadisticas-periodo" class="periodo-selector"></div>
                         </div>
                     </div>
+                    <p id="estadisticas-periodo-info" class="periodo-info" aria-live="polite"></p>
                 </div>
 
                 <div class="table-card">

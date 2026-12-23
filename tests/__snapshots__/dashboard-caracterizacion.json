@@ -1,0 +1,1015 @@
+{
+  "1_2026_todo_mensual": {
+    "filtrosAplicados": {
+      "anio": "2026",
+      "mes": "all",
+      "interval": "monthly",
+      "aniosDisponibles": [
+        "2026",
+        "2025",
+        "2024"
+      ]
+    },
+    "stats": {
+      "gastoAcumulado": "$ 717.000,83",
+      "gastoAcumuladoLabel": "Gasto Acumulado Anual 2026",
+      "gastoAcumuladoNota": "Acumulado Ene–Dic · $ 647.000,50 en Ene–Nov",
+      "gastoTotal": "$ 717.000,83",
+      "gastoTotalLabel": "Gasto Total — Año 2026",
+      "gastoVariacion": "Elegí un mes para ver la variación",
+      "competenciasCount": "4",
+      "staffCount": "3"
+    },
+    "graficos": {
+      "categorias": {
+        "tipo": "doughnut",
+        "serie": null,
+        "labels": [
+          "TC2000",
+          "F. Nacional",
+          "Top Race",
+          "TCR",
+          "General / Compartido"
+        ],
+        "data": [
+          157500.33,
+          97500.5,
+          190000,
+          105000,
+          167000
+        ]
+      },
+      "mensual": {
+        "tipo": "line",
+        "serie": "Gastos Mensuales",
+        "labels": [
+          "Ene",
+          "Feb",
+          "Mar",
+          "Abr",
+          "May",
+          "Jun",
+          "Jul",
+          "Ago",
+          "Sep",
+          "Oct",
+          "Nov",
+          "Dic"
+        ],
+        "data": [
+          100000,
+          50000.5,
+          170000,
+          0,
+          0,
+          235000,
+          0,
+          0,
+          92000,
+          0,
+          0,
+          70000.33
+        ]
+      },
+      "concepto": {
+        "tipo": "bar",
+        "serie": "Gasto",
+        "labels": [
+          "Insumos",
+          "Catering",
+          "Transporte",
+          "Combustible",
+          "Hospedaje"
+        ],
+        "data": [
+          60000,
+          100000,
+          120000,
+          165000.5,
+          170000
+        ]
+      }
+    },
+    "acumulado": {
+      "anio": "2026",
+      "total": "$ 717.000,83",
+      "filas": [
+        [
+          "Enero",
+          "$ 100.000,00",
+          "$ 100.000,00",
+          "Mes base",
+          "13.9%"
+        ],
+        [
+          "Febrero",
+          "$ 50.000,50",
+          "$ 150.000,50",
+          "▼ -50.0%",
+          "7.0%"
+        ],
+        [
+          "Marzo",
+          "$ 170.000,00",
+          "$ 320.000,50",
+          "▲ +240.0%",
+          "23.7%"
+        ],
+        [
+          "Abril",
+          "$ 0,00",
+          "$ 320.000,50",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Mayo",
+          "$ 0,00",
+          "$ 320.000,50",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Junio",
+          "$ 235.000,00",
+          "$ 555.000,50",
+          "Sin base",
+          "32.8%"
+        ],
+        [
+          "Julio",
+          "$ 0,00",
+          "$ 555.000,50",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Agosto",
+          "$ 0,00",
+          "$ 555.000,50",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Septiembre",
+          "$ 92.000,00",
+          "$ 647.000,50",
+          "Sin base",
+          "12.8%"
+        ],
+        [
+          "Octubre",
+          "$ 0,00",
+          "$ 647.000,50",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Noviembre",
+          "$ 0,00",
+          "$ 647.000,50",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Diciembre",
+          "$ 70.000,33",
+          "$ 717.000,83",
+          "Sin base",
+          "9.8%"
+        ]
+      ]
+    },
+    "periodos": {
+      "categorias": "· Año 2026",
+      "concepto": "· Año 2026"
+    }
+  },
+  "2_2026_todo_anual": {
+    "filtrosAplicados": {
+      "anio": "2026",
+      "mes": "all",
+      "interval": "yearly",
+      "aniosDisponibles": [
+        "2026",
+        "2025",
+        "2024"
+      ]
+    },
+    "stats": {
+      "gastoAcumulado": "$ 717.000,83",
+      "gastoAcumuladoLabel": "Gasto Acumulado Anual 2026",
+      "gastoAcumuladoNota": "Acumulado Ene–Dic · $ 647.000,50 en Ene–Nov",
+      "gastoTotal": "$ 717.000,83",
+      "gastoTotalLabel": "Gasto Total — Año 2026",
+      "gastoVariacion": "Elegí un mes para ver la variación",
+      "competenciasCount": "4",
+      "staffCount": "3"
+    },
+    "graficos": {
+      "categorias": {
+        "tipo": "doughnut",
+        "serie": null,
+        "labels": [
+          "TC2000",
+          "F. Nacional",
+          "Top Race",
+          "TCR",
+          "General / Compartido"
+        ],
+        "data": [
+          157500.33,
+          97500.5,
+          190000,
+          105000,
+          167000
+        ]
+      },
+      "mensual": {
+        "tipo": "line",
+        "serie": "Gastos Anuales",
+        "labels": [
+          "2026"
+        ],
+        "data": [
+          717000.83
+        ]
+      },
+      "concepto": {
+        "tipo": "bar",
+        "serie": "Gasto",
+        "labels": [
+          "Insumos",
+          "Catering",
+          "Transporte",
+          "Combustible",
+          "Hospedaje"
+        ],
+        "data": [
+          60000,
+          100000,
+          120000,
+          165000.5,
+          170000
+        ]
+      }
+    },
+    "acumulado": {
+      "anio": "2026",
+      "total": "$ 717.000,83",
+      "filas": [
+        [
+          "Enero",
+          "$ 100.000,00",
+          "$ 100.000,00",
+          "Mes base",
+          "13.9%"
+        ],
+        [
+          "Febrero",
+          "$ 50.000,50",
+          "$ 150.000,50",
+          "▼ -50.0%",
+          "7.0%"
+        ],
+        [
+          "Marzo",
+          "$ 170.000,00",
+          "$ 320.000,50",
+          "▲ +240.0%",
+          "23.7%"
+        ],
+        [
+          "Abril",
+          "$ 0,00",
+          "$ 320.000,50",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Mayo",
+          "$ 0,00",
+          "$ 320.000,50",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Junio",
+          "$ 235.000,00",
+          "$ 555.000,50",
+          "Sin base",
+          "32.8%"
+        ],
+        [
+          "Julio",
+          "$ 0,00",
+          "$ 555.000,50",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Agosto",
+          "$ 0,00",
+          "$ 555.000,50",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Septiembre",
+          "$ 92.000,00",
+          "$ 647.000,50",
+          "Sin base",
+          "12.8%"
+        ],
+        [
+          "Octubre",
+          "$ 0,00",
+          "$ 647.000,50",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Noviembre",
+          "$ 0,00",
+          "$ 647.000,50",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Diciembre",
+          "$ 70.000,33",
+          "$ 717.000,83",
+          "Sin base",
+          "9.8%"
+        ]
+      ]
+    },
+    "periodos": {
+      "categorias": "· Año 2026",
+      "concepto": "· Año 2026"
+    }
+  },
+  "3_2026_junio": {
+    "filtrosAplicados": {
+      "anio": "2026",
+      "mes": "6",
+      "interval": "daily",
+      "aniosDisponibles": [
+        "2026",
+        "2025",
+        "2024"
+      ]
+    },
+    "stats": {
+      "gastoAcumulado": "$ 555.000,50",
+      "gastoAcumuladoLabel": "Gasto Acumulado — Junio 2026",
+      "gastoAcumuladoNota": "Acumulado Ene–Jun · $ 320.000,50 en Ene–May",
+      "gastoTotal": "$ 235.000,00",
+      "gastoTotalLabel": "Gasto Total — Junio 2026",
+      "gastoVariacion": "Sin base de comparación",
+      "competenciasCount": "4",
+      "staffCount": "3"
+    },
+    "graficos": {
+      "categorias": {
+        "tipo": "doughnut",
+        "serie": null,
+        "labels": [
+          "Top Race",
+          "TCR",
+          "General / Compartido"
+        ],
+        "data": [
+          50000,
+          105000,
+          80000
+        ]
+      },
+      "mensual": {
+        "tipo": "line",
+        "serie": "Gastos Diarios — Junio 2026",
+        "labels": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "9",
+          "10",
+          "11",
+          "12",
+          "13",
+          "14",
+          "15",
+          "16",
+          "17",
+          "18",
+          "19",
+          "20",
+          "21",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "28",
+          "29",
+          "30"
+        ],
+        "data": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          120000,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          15000,
+          35000,
+          45000,
+          0,
+          0,
+          20000,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "concepto": {
+        "tipo": "bar",
+        "serie": "Gasto",
+        "labels": [
+          "Sin concepto",
+          "Peajes",
+          "Combustible",
+          "Seguridad",
+          "Transporte"
+        ],
+        "data": [
+          15000,
+          20000,
+          35000,
+          45000,
+          120000
+        ]
+      }
+    },
+    "acumulado": {
+      "anio": "2026",
+      "total": "$ 555.000,50",
+      "filas": [
+        [
+          "Enero",
+          "$ 100.000,00",
+          "$ 100.000,00",
+          "Mes base",
+          "18.0%"
+        ],
+        [
+          "Febrero",
+          "$ 50.000,50",
+          "$ 150.000,50",
+          "▼ -50.0%",
+          "9.0%"
+        ],
+        [
+          "Marzo",
+          "$ 170.000,00",
+          "$ 320.000,50",
+          "▲ +240.0%",
+          "30.6%"
+        ],
+        [
+          "Abril",
+          "$ 0,00",
+          "$ 320.000,50",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Mayo",
+          "$ 0,00",
+          "$ 320.000,50",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Junio",
+          "$ 235.000,00",
+          "$ 555.000,50",
+          "Sin base",
+          "42.3%"
+        ]
+      ]
+    },
+    "periodos": {
+      "categorias": "· Junio 2026",
+      "concepto": "· Junio 2026"
+    }
+  },
+  "4_2025_todo_mensual": {
+    "filtrosAplicados": {
+      "anio": "2025",
+      "mes": "all",
+      "interval": "monthly",
+      "aniosDisponibles": [
+        "2026",
+        "2025",
+        "2024"
+      ]
+    },
+    "stats": {
+      "gastoAcumulado": "$ 270.000,00",
+      "gastoAcumuladoLabel": "Gasto Acumulado Anual 2025",
+      "gastoAcumuladoNota": "Acumulado Ene–Dic · $ 145.000,00 en Ene–Nov",
+      "gastoTotal": "$ 270.000,00",
+      "gastoTotalLabel": "Gasto Total — Año 2025",
+      "gastoVariacion": "Elegí un mes para ver la variación",
+      "competenciasCount": "4",
+      "staffCount": "3"
+    },
+    "graficos": {
+      "categorias": {
+        "tipo": "doughnut",
+        "serie": null,
+        "labels": [
+          "TC2000",
+          "TCR",
+          "General / Compartido"
+        ],
+        "data": [
+          90000,
+          90000,
+          90000
+        ]
+      },
+      "mensual": {
+        "tipo": "line",
+        "serie": "Gastos Mensuales",
+        "labels": [
+          "Ene",
+          "Feb",
+          "Mar",
+          "Abr",
+          "May",
+          "Jun",
+          "Jul",
+          "Ago",
+          "Sep",
+          "Oct",
+          "Nov",
+          "Dic"
+        ],
+        "data": [
+          0,
+          0,
+          0,
+          0,
+          99000,
+          0,
+          6000,
+          0,
+          0,
+          0,
+          40000,
+          125000
+        ]
+      },
+      "concepto": {
+        "tipo": "bar",
+        "serie": "Gasto",
+        "labels": [
+          "Peajes",
+          "Transporte",
+          "Catering",
+          "Combustible",
+          "Hospedaje"
+        ],
+        "data": [
+          15000,
+          22000,
+          40000,
+          76000,
+          108000
+        ]
+      }
+    },
+    "acumulado": {
+      "anio": "2025",
+      "total": "$ 270.000,00",
+      "filas": [
+        [
+          "Enero",
+          "$ 0,00",
+          "$ 0,00",
+          "Mes base",
+          "0.0%"
+        ],
+        [
+          "Febrero",
+          "$ 0,00",
+          "$ 0,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Marzo",
+          "$ 0,00",
+          "$ 0,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Abril",
+          "$ 0,00",
+          "$ 0,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Mayo",
+          "$ 99.000,00",
+          "$ 99.000,00",
+          "Sin base",
+          "36.7%"
+        ],
+        [
+          "Junio",
+          "$ 0,00",
+          "$ 99.000,00",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Julio",
+          "$ 6.000,00",
+          "$ 105.000,00",
+          "Sin base",
+          "2.2%"
+        ],
+        [
+          "Agosto",
+          "$ 0,00",
+          "$ 105.000,00",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Septiembre",
+          "$ 0,00",
+          "$ 105.000,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Octubre",
+          "$ 0,00",
+          "$ 105.000,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Noviembre",
+          "$ 40.000,00",
+          "$ 145.000,00",
+          "Sin base",
+          "14.8%"
+        ],
+        [
+          "Diciembre",
+          "$ 125.000,00",
+          "$ 270.000,00",
+          "▲ +212.5%",
+          "46.3%"
+        ]
+      ]
+    },
+    "periodos": {
+      "categorias": "· Año 2025",
+      "concepto": "· Año 2025"
+    }
+  },
+  "5_2025_diciembre": {
+    "filtrosAplicados": {
+      "anio": "2025",
+      "mes": "12",
+      "interval": "daily",
+      "aniosDisponibles": [
+        "2026",
+        "2025",
+        "2024"
+      ]
+    },
+    "stats": {
+      "gastoAcumulado": "$ 270.000,00",
+      "gastoAcumuladoLabel": "Gasto Acumulado — Diciembre 2025",
+      "gastoAcumuladoNota": "Acumulado Ene–Dic · $ 145.000,00 en Ene–Nov",
+      "gastoTotal": "$ 125.000,00",
+      "gastoTotalLabel": "Gasto Total — Diciembre 2025",
+      "gastoVariacion": "▲ +212.5% vs Noviembre",
+      "competenciasCount": "4",
+      "staffCount": "3"
+    },
+    "graficos": {
+      "categorias": {
+        "tipo": "doughnut",
+        "serie": null,
+        "labels": [
+          "TCR",
+          "General / Compartido"
+        ],
+        "data": [
+          90000,
+          35000
+        ]
+      },
+      "mensual": {
+        "tipo": "line",
+        "serie": "Gastos Diarios — Diciembre 2025",
+        "labels": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "9",
+          "10",
+          "11",
+          "12",
+          "13",
+          "14",
+          "15",
+          "16",
+          "17",
+          "18",
+          "19",
+          "20",
+          "21",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "28",
+          "29",
+          "30",
+          "31"
+        ],
+        "data": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          70000,
+          0,
+          0,
+          0,
+          0,
+          0,
+          18000,
+          22000,
+          0,
+          0,
+          15000,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "concepto": {
+        "tipo": "bar",
+        "serie": "Gasto",
+        "labels": [
+          "Peajes",
+          "Hospedaje",
+          "Transporte",
+          "Combustible"
+        ],
+        "data": [
+          15000,
+          18000,
+          22000,
+          70000
+        ]
+      }
+    },
+    "acumulado": {
+      "anio": "2025",
+      "total": "$ 270.000,00",
+      "filas": [
+        [
+          "Enero",
+          "$ 0,00",
+          "$ 0,00",
+          "Mes base",
+          "0.0%"
+        ],
+        [
+          "Febrero",
+          "$ 0,00",
+          "$ 0,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Marzo",
+          "$ 0,00",
+          "$ 0,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Abril",
+          "$ 0,00",
+          "$ 0,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Mayo",
+          "$ 99.000,00",
+          "$ 99.000,00",
+          "Sin base",
+          "36.7%"
+        ],
+        [
+          "Junio",
+          "$ 0,00",
+          "$ 99.000,00",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Julio",
+          "$ 6.000,00",
+          "$ 105.000,00",
+          "Sin base",
+          "2.2%"
+        ],
+        [
+          "Agosto",
+          "$ 0,00",
+          "$ 105.000,00",
+          "▼ -100.0%",
+          "0.0%"
+        ],
+        [
+          "Septiembre",
+          "$ 0,00",
+          "$ 105.000,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Octubre",
+          "$ 0,00",
+          "$ 105.000,00",
+          "—",
+          "0.0%"
+        ],
+        [
+          "Noviembre",
+          "$ 40.000,00",
+          "$ 145.000,00",
+          "Sin base",
+          "14.8%"
+        ],
+        [
+          "Diciembre",
+          "$ 125.000,00",
+          "$ 270.000,00",
+          "▲ +212.5%",
+          "46.3%"
+        ]
+      ]
+    },
+    "periodos": {
+      "categorias": "· Diciembre 2025",
+      "concepto": "· Diciembre 2025"
+    }
+  },
+  "6_2024_sin_montos": {
+    "filtrosAplicados": {
+      "anio": "2024",
+      "mes": "all",
+      "interval": "monthly",
+      "aniosDisponibles": [
+        "2026",
+        "2025",
+        "2024"
+      ]
+    },
+    "stats": {
+      "gastoAcumulado": "$ 0,00",
+      "gastoAcumuladoLabel": "Gasto Acumulado Anual 2024",
+      "gastoAcumuladoNota": "Acumulado Ene–Dic · $ 0,00 en Ene–Nov",
+      "gastoTotal": "$ 0,00",
+      "gastoTotalLabel": "Gasto Total — Año 2024",
+      "gastoVariacion": "Elegí un mes para ver la variación",
+      "competenciasCount": "4",
+      "staffCount": "3"
+    },
+    "graficos": {
+      "categorias": {
+        "tipo": "doughnut",
+        "serie": null,
+        "labels": [
+          "Sin Gastos"
+        ],
+        "data": [
+          0
+        ]
+      },
+      "mensual": {
+        "tipo": "line",
+        "serie": "Gastos Mensuales",
+        "labels": [
+          "Ene",
+          "Feb",
+          "Mar",
+          "Abr",
+          "May",
+          "Jun",
+          "Jul",
+          "Ago",
+          "Sep",
+          "Oct",
+          "Nov",
+          "Dic"
+        ],
+        "data": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "concepto": {
+        "tipo": "bar",
+        "serie": "Gasto",
+        "labels": [
+          "Sin Gastos"
+        ],
+        "data": [
+          0
+        ]
+      }
+    },
+    "acumulado": {
+      "anio": "2024",
+      "total": "$ 0,00",
+      "filas": [
+        [
+          "Sin gastos registrados en el año seleccionado."
+        ]
+      ]
+    },
+    "periodos": {
+      "categorias": "· Año 2024",
+      "concepto": "· Año 2024"
+    }
+  }
+}

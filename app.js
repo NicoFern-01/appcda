@@ -143,6 +143,18 @@ let dashboardContextoActual = null;
 // detalle mes a mes sea un simple toggle: abrir/cerrar no vuelve a sumar nada.
 let dashboardAcumuladoMensual = null;
 let dashboardAcumuladoAnio = null;
+let dashboardAcumuladoMulti = false;
+// Período del dashboard: array de claves 'YYYY-MM'. null = todavía no se eligió (se usa el
+// default: todos los meses del año más reciente con datos). Array vacío = todos los años.
+let dashboardPeriodoSel = null;
+let dashboardSelectorPeriodo = null;
+let dashboardMovimientosCache = [];
+window.dashboardPeriodoSeleccionado = () => (dashboardPeriodoSel || []).slice();
+window.establecerPeriodoDashboard = (arr) => {
+    dashboardPeriodoSel = Array.from(new Set(Array.isArray(arr) ? arr : [])).sort();
+    dashboardDirty = true;
+    return renderDashboard();
+};
 // Flag para evitar re-renderizar el dashboard si no cambiaron los datos
 let dashboardDirty = true;
 
@@ -549,6 +561,8 @@ function _finalizarSalidaEditorRendicion() {
 async function renderDashboard() {
     if (!dashboardDirty) return;
     dashboardDirty = false;
+    const DD = window.__CDA_MODULES__.dashboardDatos;
+    const periodoMod = window.__CDA_MODULES__.periodo;
 
     const [gastos, competencias, staff, categorias, conceptos, rendiciones, detalleGastos] = await Promise.all([
         getTodos('gastos'),
@@ -560,61 +574,53 @@ async function renderDashboard() {
         getTodos('detalleGastos')
     ]);
 
-    // ============ FILTRO GLOBAL DE PERÍODO (AÑO / MES) ============
+    // ============ FILTRO GLOBAL DE PERÍODO (años y meses sueltos) ============
     // Todo lo que viene a continuación (categorías, evolución, conceptos y el
     // total) se calcula sobre los datos YA filtrados, de modo que los tres
     // gráficos son siempre coherentes entre sí y con el período elegido.
-    const MESES_DASHBOARD = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+    // La lógica de datos vive en src/services/dashboardDatosService.js (pura).
+    const MESES_DASHBOARD = DD.MESES_COMPLETOS;
 
     // Fecha efectiva de un gasto DETALLADO: la del detalle o, si no tiene, la de
     // su rendición (misma regla que usa el gráfico de evolución).
-    const fechaDeDetalle = (d) => {
-        if (d && d.fecha) return d.fecha;
-        const rend = rendiciones.find(r => Number(r.id) === Number(d && d.rendicionId));
-        return rend ? rend.fecha : null;
-    };
+    const { fechaDeDetalle } = DD.crearResolvedorFechaDetalle(rendiciones);
 
-    // Años presentes en los datos (gastos simples + detallados).
-    const aniosSet = new Set();
-    const registrarAnio = (fecha) => { if (fecha) aniosSet.add(new Date(fecha).getFullYear()); };
-    gastos.forEach(g => registrarAnio(g.fecha));
-    detalleGastos.forEach(d => registrarAnio(fechaDeDetalle(d)));
-    const anios = Array.from(aniosSet).sort((a, b) => b - a);
-    if (anios.length === 0) anios.push(new Date().getFullYear());
+    // Movimientos (simples + detallados) con fecha válida; fuente de opciones y de todos los cálculos.
+    const movimientos = DD.normalizarMovimientos({ gastos, detalleGastos, rendiciones });
+    dashboardMovimientosCache = movimientos;
 
-    const anioEl = document.getElementById('dashboard-anio');
-    if (anioEl) {
-        const previo = anioEl.value;
-        anioEl.innerHTML = '';
-        anios.forEach(a => {
-            const opt = document.createElement('option');
-            opt.value = String(a);
-            opt.textContent = String(a);
-            anioEl.appendChild(opt);
-        });
-        anioEl.value = anios.includes(Number(previo)) ? previo : String(anios[0]);
+    // Default: todos los meses del año más reciente con datos. null = aún no se eligió nada.
+    if (dashboardPeriodoSel === null) dashboardPeriodoSel = DD.periodoPorDefecto(movimientos, new Date().getFullYear());
+
+    const contPeriodo = document.getElementById('dashboard-periodo');
+    if (contPeriodo) {
+        if (!dashboardSelectorPeriodo) {
+            dashboardSelectorPeriodo = crearSelectorPeriodo(contPeriodo, {
+                obtenerOpciones: () => DD.opcionesPeriodoMovimientos(dashboardMovimientosCache),
+                obtenerSeleccion: () => dashboardPeriodoSel || [],
+                onChange: (nueva) => {
+                    dashboardPeriodoSel = nueva;
+                    dashboardDirty = true;
+                    renderDashboard();
+                }
+            });
+        }
+        dashboardSelectorPeriodo.actualizar();
     }
-    const anioSel = anioEl && anioEl.value ? Number(anioEl.value) : null;
 
-    const mesEl = document.getElementById('dashboard-mes');
-    const mesSel = mesEl && mesEl.value !== 'all' ? Number(mesEl.value) : null;
-
-    const enPeriodo = (fecha) => {
-        if (!fecha) return false;
-        const f = new Date(fecha);
-        if (isNaN(f.getTime())) return false;
-        if (anioSel !== null && f.getFullYear() !== anioSel) return false;
-        if (mesSel !== null && (f.getMonth() + 1) !== mesSel) return false;
-        return true;
-    };
+    const infoPeriodo = DD.describirPeriodo(dashboardPeriodoSel);
+    const modoAnio = infoPeriodo.modo === 'anio';
+    const modoMes = infoPeriodo.modo === 'mes';
+    const modoMulti = infoPeriodo.modo === 'multi';
+    // En los modos 'anio' y 'mes' el período se comporta EXACTAMENTE como el viejo par Año/Mes.
+    const anioSel = infoPeriodo.anio;
+    const mesSel = modoMes ? infoPeriodo.mes : null;
+    const resumenPeriodo = periodoMod.resumenSeleccion(infoPeriodo.claves);
 
     // Datos ya filtrados por período: son la única fuente de los gráficos.
-    const gastosPeriodo = gastos.filter(g => enPeriodo(g.fecha));
-    const detallePeriodo = detalleGastos.filter(d => enPeriodo(fechaDeDetalle(d)));
+    const movsPeriodo = DD.filtrarMovimientos(movimientos, infoPeriodo.claves);
 
-    const tituloPeriodo = (mesSel !== null)
-        ? `${MESES_DASHBOARD[mesSel - 1]} ${anioSel ?? ''}`.trim()
-        : `Año ${anioSel ?? ''}`.trim();
+    const tituloPeriodo = DD.tituloPeriodo(infoPeriodo, infoPeriodo.claves);
     const etiquetaTotal = document.getElementById('stat-gasto-total-label');
     if (etiquetaTotal) etiquetaTotal.textContent = `Gasto Total — ${tituloPeriodo}`;
     ['dash-cat-periodo', 'dash-conc-periodo'].forEach(id => {
@@ -622,163 +628,103 @@ async function renderDashboard() {
         if (el) el.textContent = `· ${tituloPeriodo}`;
     });
 
-    // ============ GASTO ACUMULADO ANUAL (hasta el mes en curso) ============
-    // "Mes en curso" = el mes seleccionado en el filtro; si el filtro está en
-    // "Todo el año", se acumula el año completo. Los gastos DETALLADOS se
-    // imputan por la fecha de su detalle o, si no tiene, por la de la rendición.
+    // ============ GASTO ACUMULADO (hasta el mes en curso / del período) ============
+    // Años o mes sueltos ('anio' / 'mes'): igual que siempre. "Mes en curso" = el mes
+    // seleccionado; con el año completo se acumula de enero a diciembre.
+    // Período múltiple: se acumulan, en orden cronológico, los meses seleccionados.
+    // Los gastos DETALLADOS se imputan por la fecha de su detalle o, si no tiene, por la de la rendición.
     const anioAcum = anioSel ?? new Date().getFullYear();
     const mesCorte = mesSel ?? 12;
-    const totalDeMesDelAnio = (mes) => {
-        const dentro = (fecha) => {
-            if (!fecha) return false;
-            const f = new Date(fecha);
-            if (isNaN(f.getTime())) return false;
-            return f.getFullYear() === anioAcum && (f.getMonth() + 1) === mes;
-        };
-        return gastos.filter(g => dentro(g.fecha)).reduce((s, g) => s + Number(g.monto || 0), 0)
-             + detalleGastos.filter(d => dentro(fechaDeDetalle(d))).reduce((s, d) => s + Number(d.total || 0), 0);
-    };
-    const sumaHastaMes = (mesLimite) => {
-        let s = 0;
-        for (let m = 1; m <= mesLimite; m++) s += totalDeMesDelAnio(m);
-        return s;
-    };
+    let clavesAcum;
+    if (modoMulti) clavesAcum = DD.mesesDelPeriodo(infoPeriodo.claves, movimientos);
+    else clavesAcum = DD.clavesDeAnio(anioAcum).slice(0, mesCorte);
 
-    // Serie mes a mes (1..mesCorte) con acumulado y variación: es la fuente del
-    // detalle que se despliega al hacer clic en la tarjeta.
-    let corridaAcum = 0;
-    dashboardAcumuladoMensual = [];
-    dashboardAcumuladoAnio = anioAcum;
-    for (let m = 1; m <= mesCorte; m++) {
-        const gastoMes = totalDeMesDelAnio(m);
-        corridaAcum += gastoMes;
-        const gastoPrevio = m > 1 ? totalDeMesDelAnio(m - 1) : null;
-        dashboardAcumuladoMensual.push({ mes: m, gastoMes, acumulado: corridaAcum, gastoPrevio });
-    }
-    const acumulado = corridaAcum;
+    // Serie mes a mes con acumulado y variación: es la fuente del detalle fijo de la tarjeta.
+    const etiquetasAcumConAnio = modoMulti;
+    dashboardAcumuladoMensual = DD.acumuladoMensual(movimientos, clavesAcum, { primeraFilaSinPrevio: !modoMulti })
+        .map(f => ({ ...f, etiqueta: etiquetasAcumConAnio ? DD.etiquetaMesLarga(f.clave) : MESES_DASHBOARD[f.mes - 1] }));
+    dashboardAcumuladoAnio = modoMulti ? resumenPeriodo : anioAcum;
+    dashboardAcumuladoMulti = modoMulti;
+    const acumulado = dashboardAcumuladoMensual.length ? dashboardAcumuladoMensual[dashboardAcumuladoMensual.length - 1].acumulado : 0;
     const elAcumulado = document.getElementById('stat-gasto-acumulado');
     if (elAcumulado) elAcumulado.innerText = formatearMoneda(acumulado);
     const elAcumLabel = document.getElementById('stat-gasto-acumulado-label');
     if (elAcumLabel) {
-        elAcumLabel.textContent = mesSel !== null
+        if (modoMulti) elAcumLabel.textContent = `Gasto Acumulado — ${resumenPeriodo}`;
+        else elAcumLabel.textContent = mesSel !== null
             ? `Gasto Acumulado — ${MESES_DASHBOARD[mesCorte - 1]} ${anioAcum}`
             : `Gasto Acumulado Anual ${anioAcum}`;
     }
     const elAcumNota = document.getElementById('stat-gasto-acumulado-nota');
     if (elAcumNota) {
-        const prevAcum = mesCorte > 1 ? sumaHastaMes(mesCorte - 1) : 0;
-        elAcumNota.textContent = mesCorte > 1
-            ? `Acumulado Ene–${MESES_DASHBOARD[mesCorte - 1].slice(0, 3)} · ${formatearMoneda(prevAcum)} en Ene–${MESES_DASHBOARD[mesCorte - 2].slice(0, 3)}`
-            : 'Acumulado del mes en curso';
+        if (modoMulti) {
+            const n = clavesAcum.length;
+            elAcumNota.textContent = n === 0
+                ? 'Sin meses con datos'
+                : `${n} ${n === 1 ? 'mes' : 'meses'} · ${DD.etiquetaMes(clavesAcum[0], true)} – ${DD.etiquetaMes(clavesAcum[n - 1], true)}`;
+        } else {
+            const prevAcum = mesCorte > 1 ? dashboardAcumuladoMensual[mesCorte - 2].acumulado : 0;
+            elAcumNota.textContent = mesCorte > 1
+                ? `Acumulado Ene–${MESES_DASHBOARD[mesCorte - 1].slice(0, 3)} · ${formatearMoneda(prevAcum)} en Ene–${MESES_DASHBOARD[mesCorte - 2].slice(0, 3)}`
+                : 'Acumulado del mes en curso';
+        }
     }
 
-    // ============ VARIACIÓN % VS MES ANTERIOR (en la tarjeta de Gasto Total) ============
-    // Solo tiene sentido cuando hay un mes aislado seleccionado: compara ese
-    // mes contra el mes inmediato anterior del mismo año.
+    // ============ VARIACIÓN % (en la tarjeta de Gasto Total) ============
+    // Un mes aislado: contra el mes inmediato anterior del mismo año.
+    // Período múltiple: contra el mismo período del año anterior (cada mes -12).
+    // Un año completo: sin variación (como siempre).
     const elVariacion = document.getElementById('stat-gasto-variacion');
     if (elVariacion) {
         elVariacion.classList.remove('is-up', 'is-down');
-        if (mesSel === null) {
+        const pintarVariacion = (variacion, sufijo) => {
+            const signo = variacion > 0 ? '+' : (variacion < 0 ? '' : '');
+            const signoGlifo = variacion > 0 ? '▲' : (variacion < 0 ? '▼' : '=');
+            elVariacion.textContent = `${signoGlifo} ${signo}${variacion.toFixed(1)}% vs ${sufijo}`;
+            if (variacion > 0) elVariacion.classList.add('is-up');
+            else if (variacion < 0) elVariacion.classList.add('is-down');
+        };
+        if (modoAnio) {
             elVariacion.textContent = 'Elegí un mes para ver la variación';
-        } else {
-            const anioRef = anioSel ?? new Date().getFullYear();
-            const mesActual = totalDeMesDelAnio(mesSel);
-            const mesPrevio = mesSel > 1 ? totalDeMesDelAnio(mesSel - 1) : null;
+        } else if (modoMes) {
+            const v = DD.variacionContraMesAnterior(movimientos, anioSel, mesSel);
+            const mesActual = v.actual;
+            const mesPrevio = v.previo;
             if (mesPrevio === null) {
                 elVariacion.textContent = 'Sin mes previo para comparar';
             } else if (mesPrevio === 0) {
                 elVariacion.textContent = mesActual > 0 ? 'Sin base de comparación' : '—';
             } else {
-                const variacion = ((mesActual - mesPrevio) / mesPrevio) * 100;
-                const signo = variacion > 0 ? '+' : (variacion < 0 ? '' : '');
-                const signoGlifo = variacion > 0 ? '▲' : (variacion < 0 ? '▼' : '=');
-                elVariacion.textContent = `${signoGlifo} ${signo}${variacion.toFixed(1)}% vs ${MESES_DASHBOARD[mesSel - 2]}`;
-                if (variacion > 0) elVariacion.classList.add('is-up');
-                else if (variacion < 0) elVariacion.classList.add('is-down');
+                pintarVariacion(v.porcentaje, MESES_DASHBOARD[mesSel - 2]);
+            }
+        } else if (infoPeriodo.todos) {
+            elVariacion.textContent = 'Elegí un período para comparar con el año anterior';
+        } else {
+            const v = DD.variacionInteranual(movimientos, infoPeriodo.claves);
+            if (!v.hayDatosPrevios) {
+                elVariacion.textContent = 'Sin datos del período previo';
+            } else if (v.previo === 0) {
+                elVariacion.textContent = v.actual > 0 ? 'Sin base de comparación' : '—';
+            } else {
+                pintarVariacion(v.porcentaje, 'mismo período del año anterior');
             }
         }
     }
 
     // ============ TOTAL GENERAL: Sumar gastos simples + detallados ============
-    const totalGastoSimple = gastosPeriodo.reduce((sum, g) => sum + Number(g.monto), 0);
-    const totalGastoDetallado = detallePeriodo.reduce((sum, d) => sum + Number(d.total || 0), 0);
-    const totalGasto = totalGastoSimple + totalGastoDetallado;
+    const totalGasto = DD.totalMovimientos(movsPeriodo);
     document.getElementById('stat-gasto-total').innerText = formatearMoneda(totalGasto);
     document.getElementById('stat-competencias-count').innerText = competencias.length;
     document.getElementById('stat-staff-count').innerText = staff.length;
 
     // ============ GASTOS POR CATEGORÍA (deportiva) ============
-    // Para gastos simples: usamos g.categoriaId → nombre de categoría
-    // Para gastos detallados: rendicion → competencia → categoriasIds
-    const gastosPorCat = {};
-    categorias.forEach(c => { gastosPorCat[c.nombre] = 0; });
-    gastosPorCat['General / Compartido'] = 0;
-
-    // Gastos SIMPLES
-    gastosPeriodo.forEach(g => {
-        // PRIORIDAD 1: El gasto tiene una categoría deportiva específica asignada → usar directamente (por ID o nombre si es string)
-        let catDirecta;
-        if (typeof g.categoriaId === 'number' || (typeof g.categoriaId === 'string' && g.categoriaId !== 'general' && !isNaN(Number(g.categoriaId)))) {
-            catDirecta = categorias.find(c => c.id === Number(g.categoriaId));
-        } else if (typeof g.categoriaId === 'string' && g.categoriaId !== 'general') {
-            // Si es un string y no es 'general', intentar buscar por nombre (posible dato inconsistente o manual)
-            catDirecta = categorias.find(c => c.nombre === g.categoriaId);
-        }
-
-        if (catDirecta) {
-            gastosPorCat[catDirecta.nombre] = (gastosPorCat[catDirecta.nombre] || 0) + Number(g.monto || 0);
-            return;
-        }
-
-        if (g.categoriaId === 'general') {
-            gastosPorCat['General / Compartido'] += Number(g.monto || 0);
-            return;
-        }
-        // PRIORIDAD 2: Sin categoría específica ('general' o vacío) → distribuir entre las categorías de la competencia
-        const comp = competencias.find(c => Number(c.id) === Number(g.competenciaId));
-        if (comp && comp.categoriasIds && comp.categoriasIds.length > 0) {
-            const monto = Number(g.monto || 0) / comp.categoriasIds.length;
-            comp.categoriasIds.forEach(catId => {
-                const cat = categorias.find(c => c.id === Number(catId));
-                if (cat) {
-                    gastosPorCat[cat.nombre] = (gastosPorCat[cat.nombre] || 0) + monto;
-                } else {
-                    gastosPorCat['General / Compartido'] += monto;
-                }
-            });
-            return;
-        }
-        // PRIORIDAD 3: Sin competencia ni categoría → todo a General / Compartido
-        gastosPorCat['General / Compartido'] += Number(g.monto || 0);
-    });
-
-    // Gastos DETALLADOS: rendicion → competenciaId → categoriasIds
-    detallePeriodo.forEach(d => {
-        const rendicion = rendiciones.find(r => Number(r.id) === Number(d.rendicionId));
-        if (!rendicion) {
-            gastosPorCat['General / Compartido'] += Number(d.total || 0);
-            return;
-        }
-        const comp = competencias.find(c => Number(c.id) === Number(rendicion.competenciaId));
-        if (!comp || !comp.categoriasIds || comp.categoriasIds.length === 0) {
-            gastosPorCat['General / Compartido'] += Number(d.total || 0);
-            return;
-        }
-        // Distribuir el gasto entre todas las categorías de la competencia
-        const monto = Number(d.total || 0) / comp.categoriasIds.length;
-        comp.categoriasIds.forEach(catId => {
-            const cat = categorias.find(c => c.id === Number(catId));
-            if (cat) {
-                gastosPorCat[cat.nombre] = (gastosPorCat[cat.nombre] || 0) + monto;
-            } else {
-                gastosPorCat['General / Compartido'] += monto; // Fallback si el ID de categoría en competencia.categoriasIds no existe
-            }
-        });
-    });
+    // Reglas en dashboardDatosService.porCategoria (simples por categoriaId; detallados por
+    // rendición → competencia → categoriasIds, repartidos en partes iguales).
+    const catEntradas = DD.porCategoria(movsPeriodo, { categorias, competencias });
 
     if (chartCategoriasInstance) chartCategoriasInstance.destroy();
-    const catKeys = Object.keys(gastosPorCat).filter(k => gastosPorCat[k] > 0);
-    const catVals = catKeys.map(k => gastosPorCat[k]);
+    const catKeys = catEntradas.map(e => e[0]);
+    const catVals = catEntradas.map(e => e[1]);
     chartCategoriasInstance = new Chart(document.getElementById('chart-categorias').getContext('2d'), {
         type: 'doughnut',
         data: {
@@ -818,57 +764,40 @@ async function renderDashboard() {
         opt.textContent = 'Diario';
         intervalEl.insertBefore(opt, intervalEl.firstChild);
     }
+    // 'Diario' solo existe con exactamente UN mes seleccionado. Si el select arrastra
+    // 'daily' de un render anterior y ahora hay varios meses (o un año), se vuelve a 'Mensual'.
+    if (!modoMes && intervalEl) {
+        if (intervalEl.value === 'daily') intervalEl.value = 'monthly';
+        const optDiario = intervalEl.querySelector('option[value="daily"]');
+        if (optDiario) optDiario.remove();
+    }
     if (mesSel !== null && intervalEl) intervalEl.value = 'daily';
     const interval = intervalEl ? intervalEl.value : 'monthly';
 
     let labels = [];
     let dataPoints = [];
     let etiquetaSerie = 'Gastos Mensuales';
+    let clavesSerie = null; // claves 'YYYY-MM' de cada punto del eje mensual (para el drill-down)
 
     if (interval === 'daily') {
         // Evolución día a día SOLO del mes seleccionado.
         const anioRef = anioSel ?? new Date().getFullYear();
-        const diasDelMes = new Date(anioRef, mesSel, 0).getDate();
-        const porDia = Array(diasDelMes).fill(0);
-        const sumarDia = (fecha, monto) => {
-            if (!fecha) return;
-            const f = new Date(fecha);
-            if (isNaN(f.getTime())) return;
-            if (f.getFullYear() !== anioRef || (f.getMonth() + 1) !== mesSel) return;
-            porDia[f.getDate() - 1] += Number(monto || 0);
-        };
-        gastosPeriodo.forEach(g => sumarDia(g.fecha, g.monto));
-        detallePeriodo.forEach(d => sumarDia(fechaDeDetalle(d), d.total || 0));
+        const porDia = DD.serieDiaria(movsPeriodo, anioRef, mesSel);
         labels = porDia.map((_, i) => String(i + 1));
         dataPoints = porDia;
         etiquetaSerie = `Gastos Diarios — ${MESES_DASHBOARD[mesSel - 1]} ${anioRef}`;
     } else if (interval === 'monthly') {
-        const mesesNombres = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
-        const gastosMensuales = Array(12).fill(0);
-        // Gastos simples
-        gastosPeriodo.forEach(g => {
-            if (g.fecha) gastosMensuales[new Date(g.fecha).getMonth()] += Number(g.monto);
-        });
-        // Gastos detallados: usar fecha del detalle o fecha de la rendición
-        detallePeriodo.forEach(d => {
-            const fecha = fechaDeDetalle(d);
-            if (fecha) gastosMensuales[new Date(fecha).getMonth()] += Number(d.total || 0);
-        });
-        labels = mesesNombres;
-        dataPoints = gastosMensuales;
+        // Año completo o mes: los 12 meses del año (como siempre). Período múltiple: solo
+        // los meses elegidos, con el año en la etiqueta cuando el período cruza años.
+        clavesSerie = modoMulti ? DD.mesesDelPeriodo(infoPeriodo.claves, movimientos) : DD.clavesDeAnio(anioSel);
+        const conAnio = DD.cruzaAnios(clavesSerie);
+        labels = clavesSerie.map(k => DD.etiquetaMes(k, conAnio));
+        dataPoints = DD.serieMensual(movsPeriodo, clavesSerie);
         etiquetaSerie = 'Gastos Mensuales';
     } else {
-        const mapaAnios = {};
-        const sumarAlAnio = (fecha, monto) => {
-            if (!fecha) return;
-            const y = new Date(fecha).getFullYear();
-            mapaAnios[y] = (mapaAnios[y] || 0) + Number(monto || 0);
-        };
-        gastosPeriodo.forEach(g => sumarAlAnio(g.fecha, g.monto));
-        detallePeriodo.forEach(d => sumarAlAnio(fechaDeDetalle(d), d.total || 0));
-        const sortedAnios = Object.keys(mapaAnios).map(Number).sort((a,b)=>a-b);
-        labels = sortedAnios.map(String);
-        dataPoints = sortedAnios.map(y => mapaAnios[y] || 0);
+        const serieAnual = DD.serieAnual(movsPeriodo);
+        labels = serieAnual.map(s => String(s.anio));
+        dataPoints = serieAnual.map(s => s.total);
         etiquetaSerie = 'Gastos Anuales';
     }
 
@@ -877,6 +806,7 @@ async function renderDashboard() {
         interval,
         anio: anioSel ?? new Date().getFullYear(),
         mes: mesSel,
+        claves: clavesSerie,
         gastos,
         detalleGastos,
         conceptos,
@@ -926,23 +856,9 @@ async function renderDashboard() {
     // ============ GASTOS POR CONCEPTO ============
     // Gastos simples: usan g.concepto (texto)
     // Gastos detallados: usan d.conceptoId → conceptos.nombre
-    const gastosPorConcepto = {};
-    gastosPeriodo.forEach(g => {
-        const k = g.concepto.trim();
-        gastosPorConcepto[k] = (gastosPorConcepto[k] || 0) + Number(g.monto);
-    });
-    detallePeriodo.forEach(d => {
-        const conc = conceptos.find(c => c.id === Number(d.conceptoId));
-        const k = conc ? conc.nombre.trim() : 'Sin concepto';
-        gastosPorConcepto[k] = (gastosPorConcepto[k] || 0) + Number(d.total || 0);
-    });
-    // Top 5 estricto, ordenado de mayor a menor (de ahí que se ordene en sentido
-    // descendente y se corte en 5: el objetivo es leer rápido qué conceptos
-    // dominan el costo del período).
-    const top = Object.entries(gastosPorConcepto)
-        .filter(([, v]) => Number(v) > 0)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 5);
+    // Top 5 estricto, ordenado de mayor a menor (el objetivo es leer rápido qué
+    // conceptos dominan el costo del período). Reglas en dashboardDatosService.porConcepto.
+    const top = DD.porConcepto(movsPeriodo, conceptos, 5);
 
     if (chartConceptoInstance) chartConceptoInstance.destroy();
     chartConceptoInstance = new Chart(document.getElementById('chart-concepto').getContext('2d'), {
@@ -1025,13 +941,17 @@ function _renderDrillDownDashboard(indice) {
             return d.getFullYear() === ctx.anio && (d.getMonth() + 1) === ctx.mes && d.getDate() === dia;
         };
     } else if (ctx.interval === 'monthly') {
-        const mes = indice + 1;
-        titulo = `${MESES_DRILLDOWN[mes - 1]} ${ctx.anio}`;
+        // Con período múltiple cada punto del eje trae su propia clave 'YYYY-MM' (puede ser de otro año).
+        const claveSerie = Array.isArray(ctx.claves) ? ctx.claves[indice] : null;
+        if (Array.isArray(ctx.claves) && !claveSerie) return;
+        const anioPunto = claveSerie ? Number(claveSerie.slice(0, 4)) : ctx.anio;
+        const mes = claveSerie ? Number(claveSerie.slice(5, 7)) : indice + 1;
+        titulo = `${MESES_DRILLDOWN[mes - 1]} ${anioPunto}`;
         coincide = (f) => {
             if (!f) return false;
             const d = new Date(f);
             if (isNaN(d.getTime())) return false;
-            return d.getFullYear() === ctx.anio && (d.getMonth() + 1) === mes;
+            return d.getFullYear() === anioPunto && (d.getMonth() + 1) === mes;
         };
     } else {
         // Eje anual: no hay un período mensual clickeable con sentido.
@@ -1125,7 +1045,7 @@ function _pintarDetalleAcumuladoDashboard() {
     if (elTotal) elTotal.textContent = formatearMoneda(totalGasto);
 
     if (serie.length === 0 || totalGasto === 0) {
-        body.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-secondary);">Sin gastos registrados en el año seleccionado.</td></tr>';
+        body.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-secondary);">Sin gastos registrados en ${dashboardAcumuladoMulti ? 'el período' : 'el año'} seleccionado.</td></tr>`;
         return;
     }
 
@@ -1148,7 +1068,7 @@ function _pintarDetalleAcumuladoDashboard() {
 
         return `
             <tr>
-                <td style="font-weight:600;">${escapeHtml(MESES_DRILLDOWN[f.mes - 1])}</td>
+                <td style="font-weight:600;">${escapeHtml(f.etiqueta || MESES_DRILLDOWN[f.mes - 1])}</td>
                 <td style="text-align:right;">${escapeHtml(formatearMoneda(f.gastoMes))}</td>
                 <td style="text-align:right;font-weight:700;">${escapeHtml(formatearMoneda(f.acumulado))}</td>
                 <td style="text-align:right;">${variacionHtml}</td>
@@ -2996,7 +2916,166 @@ async function quitarStaffDeCompetencias(staffId) {
 
 // ==================== ESTADÍSTICAS DE ASISTENCIA DE PERSONAL ====================
 
-// Carga la vista de estadísticas de personal: llena los selectores de competencia y año,
+// Selección de período de Estadísticas: array de claves 'YYYY-MM' (vacío = todo el período).
+let estadisticasPeriodoSel = [];
+let estadisticasSelectorPeriodo = null;
+let estadisticasCompetenciasCache = [];
+
+window.estadisticasPeriodoSeleccionado = () => estadisticasPeriodoSel.slice();
+window.establecerPeriodoEstadisticas = (arr) => {
+    estadisticasPeriodoSel = Array.from(new Set(Array.isArray(arr) ? arr : [])).sort();
+    return listarEstadisticasPersonal();
+};
+
+// Selector de período reutilizable: botón con resumen + panel desplegable con casillas
+// por año (tilda/destilda sus 12 meses) y por mes. Construido solo con DOM (sin innerHTML).
+// opciones: { obtenerOpciones(): [{anio, meses:[{clave, etiqueta, cantidad}]}], obtenerSeleccion(): string[], onChange(nueva) }
+function crearSelectorPeriodo(contenedor, { obtenerOpciones, obtenerSeleccion, onChange }) {
+    const periodo = window.__CDA_MODULES__.periodo;
+    const uid = 'periodo-' + Math.random().toString(36).slice(2, 8);
+    contenedor.textContent = '';
+
+    const boton = document.createElement('button');
+    boton.type = 'button';
+    boton.className = 'periodo-boton';
+    boton.setAttribute('aria-haspopup', 'true');
+    boton.setAttribute('aria-expanded', 'false');
+    boton.setAttribute('aria-controls', uid + '-panel');
+    const textoBoton = document.createElement('span');
+    textoBoton.className = 'periodo-boton-texto';
+    const icono = document.createElement('i');
+    icono.className = 'fa-solid fa-calendar-days';
+    icono.setAttribute('aria-hidden', 'true');
+    boton.append(icono, textoBoton);
+
+    const panel = document.createElement('div');
+    panel.id = uid + '-panel';
+    panel.className = 'periodo-panel';
+    panel.setAttribute('role', 'group');
+    panel.setAttribute('aria-label', 'Seleccionar período');
+    panel.hidden = true;
+
+    const cuerpo = document.createElement('div');
+    cuerpo.className = 'periodo-cuerpo';
+    const pie = document.createElement('div');
+    pie.className = 'periodo-pie';
+    const btnLimpiar = document.createElement('button');
+    btnLimpiar.type = 'button';
+    btnLimpiar.className = 'btn btn-secondary periodo-limpiar';
+    btnLimpiar.textContent = 'Limpiar';
+    const btnCerrar = document.createElement('button');
+    btnCerrar.type = 'button';
+    btnCerrar.className = 'btn btn-primary periodo-cerrar';
+    btnCerrar.textContent = 'Cerrar';
+    pie.append(btnLimpiar, btnCerrar);
+    panel.append(cuerpo, pie);
+    contenedor.append(boton, panel);
+
+    let firma = null;
+    let refs = []; // { anio, chkAnio, meses: [{clave, chk}] }
+
+    function reconstruir(opciones) {
+        cuerpo.textContent = '';
+        refs = [];
+        if (opciones.length === 0) {
+            const vacio = document.createElement('p');
+            vacio.className = 'periodo-vacio';
+            vacio.textContent = 'No hay competencias con fecha para elegir un período.';
+            cuerpo.appendChild(vacio);
+            return;
+        }
+        opciones.forEach(op => {
+            const bloque = document.createElement('fieldset');
+            bloque.className = 'periodo-anio';
+            const leyenda = document.createElement('label');
+            leyenda.className = 'periodo-anio-titulo';
+            const chkAnio = document.createElement('input');
+            chkAnio.type = 'checkbox';
+            chkAnio.dataset.anio = String(op.anio);
+            const txt = document.createElement('span');
+            txt.textContent = String(op.anio);
+            leyenda.append(chkAnio, txt);
+            chkAnio.addEventListener('change', () => {
+                onChange(periodo.alternarAnio(obtenerSeleccion(), op.anio, chkAnio.checked));
+            });
+            const grilla = document.createElement('div');
+            grilla.className = 'periodo-meses';
+            const mesesRef = [];
+            op.meses.forEach(m => {
+                const lab = document.createElement('label');
+                lab.className = 'periodo-mes' + (m.cantidad === 0 ? ' periodo-mes-vacio' : '');
+                const chk = document.createElement('input');
+                chk.type = 'checkbox';
+                chk.dataset.clave = m.clave;
+                chk.addEventListener('change', () => {
+                    onChange(periodo.alternarMes(obtenerSeleccion(), m.clave));
+                });
+                const t = document.createElement('span');
+                t.textContent = m.cantidad > 0 ? `${m.etiqueta} (${m.cantidad})` : m.etiqueta;
+                lab.append(chk, t);
+                grilla.appendChild(lab);
+                mesesRef.push({ clave: m.clave, chk });
+            });
+            bloque.append(leyenda, grilla);
+            cuerpo.appendChild(bloque);
+            refs.push({ anio: op.anio, chkAnio, meses: mesesRef });
+        });
+    }
+
+    function sincronizar() {
+        const sel = new Set(obtenerSeleccion());
+        refs.forEach(r => {
+            let marcados = 0;
+            r.meses.forEach(m => {
+                m.chk.checked = sel.has(m.clave);
+                if (m.chk.checked) marcados++;
+            });
+            r.chkAnio.checked = marcados === 12;
+            r.chkAnio.indeterminate = marcados > 0 && marcados < 12;
+        });
+        textoBoton.textContent = 'Período: ' + periodo.resumenSeleccion(obtenerSeleccion());
+    }
+
+    function actualizar() {
+        const opciones = obtenerOpciones();
+        const nuevaFirma = JSON.stringify(opciones.map(o => [o.anio, o.meses.map(m => m.cantidad)]));
+        if (nuevaFirma !== firma) {
+            firma = nuevaFirma;
+            reconstruir(opciones);
+        }
+        sincronizar();
+    }
+
+    function abrir() {
+        panel.hidden = false;
+        boton.setAttribute('aria-expanded', 'true');
+        const primero = panel.querySelector('input[type="checkbox"]');
+        if (primero) primero.focus(); else btnCerrar.focus();
+    }
+    function cerrar(devolverFoco) {
+        if (panel.hidden) return;
+        panel.hidden = true;
+        boton.setAttribute('aria-expanded', 'false');
+        if (devolverFoco) boton.focus();
+    }
+
+    boton.addEventListener('click', () => { if (panel.hidden) abrir(); else cerrar(false); });
+    btnCerrar.addEventListener('click', () => cerrar(true));
+    btnLimpiar.addEventListener('click', () => onChange([]));
+    contenedor.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !panel.hidden) {
+            e.stopPropagation();
+            cerrar(true);
+        }
+    });
+    document.addEventListener('mousedown', (e) => {
+        if (!panel.hidden && !contenedor.contains(e.target)) cerrar(false);
+    });
+
+    return { actualizar, abrir, cerrar };
+}
+
+// Carga la vista de estadísticas de personal: llena el selector de competencia y el de período,
 // y calcula la asistencia del personal agrupando por persona usando .filter() y .reduce().
 async function listarEstadisticasPersonal() {
     const [competencias, staff] = await Promise.all([
@@ -3017,42 +3096,38 @@ async function listarEstadisticasPersonal() {
         selComp.value = savedComp;
     }
 
-    // Llenar selector de años
-    const selAno = document.getElementById('estadisticas-filtro-ano');
-    if (selAno) {
-        const savedAno = selAno.value;
-        const anos = new Set();
-        competencias.forEach(c => {
-            if (c.fechaInicio) anos.add(new Date(c.fechaInicio).getFullYear());
-            if (c.fechaFin) anos.add(new Date(c.fechaFin).getFullYear());
-        });
-        const anosArr = Array.from(anos).sort((a, b) => b - a);
-        selAno.innerHTML = '<option value="todos">Todos los años</option>';
-        anosArr.forEach(y => selAno.innerHTML += `<option value="${y}">${y}</option>`);
-        selAno.value = savedAno;
+    // Selector de período múltiple (años y meses sueltos); se crea una sola vez
+    const contPeriodo = document.getElementById('estadisticas-periodo');
+    const periodoMod = window.__CDA_MODULES__.periodo;
+    if (contPeriodo) {
+        if (!estadisticasSelectorPeriodo) {
+            estadisticasSelectorPeriodo = crearSelectorPeriodo(contPeriodo, {
+                obtenerOpciones: () => periodoMod.opcionesPeriodo(estadisticasCompetenciasCache, c => c.fechaInicio),
+                obtenerSeleccion: () => estadisticasPeriodoSel,
+                onChange: (nueva) => {
+                    estadisticasPeriodoSel = nueva;
+                    listarEstadisticasPersonal();
+                }
+            });
+        }
+        estadisticasCompetenciasCache = competencias;
+        estadisticasSelectorPeriodo.actualizar();
     }
 
     // Obtener valores de los filtros
     const filtroComp = selComp ? selComp.value : 'todas';
-    const filtroMes = document.getElementById('estadisticas-filtro-mes') ? document.getElementById('estadisticas-filtro-mes').value : 'todos';
-    const filtroAno = selAno ? selAno.value : 'todos';
 
-    // Filtrar competencias según los filtros seleccionados
-    const competenciasFiltradas = competencias.filter(comp => {
-        // Filtro por competencia específica
-        if (filtroComp !== 'todas' && Number(comp.id) !== Number(filtroComp)) return false;
-        // Filtro por mes (usando fecha de inicio)
-        if (filtroMes !== 'todos' && comp.fechaInicio) {
-            const mes = new Date(comp.fechaInicio).getMonth() + 1;
-            if (Number(filtroMes) !== mes) return false;
-        }
-        // Filtro por año (usando fecha de inicio)
-        if (filtroAno !== 'todos' && comp.fechaInicio) {
-            const ano = new Date(comp.fechaInicio).getFullYear();
-            if (Number(filtroAno) !== ano) return false;
-        }
-        return true;
-    });
+    // Filtrar competencias según los filtros seleccionados (las archivadas también cuentan)
+    const competenciasFiltradas = periodoMod.filtrarPorPeriodo(
+        competencias.filter(comp => filtroComp === 'todas' || Number(comp.id) === Number(filtroComp)),
+        estadisticasPeriodoSel,
+        c => c.fechaInicio
+    );
+
+    const infoPeriodo = document.getElementById('estadisticas-periodo-info');
+    if (infoPeriodo) {
+        infoPeriodo.textContent = `Período aplicado: ${periodoMod.resumenSeleccion(estadisticasPeriodoSel)} · ${competenciasFiltradas.length} ${competenciasFiltradas.length === 1 ? 'competencia incluida' : 'competencias incluidas'}`;
+    }
 
     // Agrupar la asistencia del personal usando .reduce()
     // Para cada persona, contamos en cuántas competencias filtradas está asignada
@@ -3200,23 +3275,15 @@ async function imprimirReporteAsistencia() {
 
     // Filtros aplicados en pantalla
     const selComp = document.getElementById('estadisticas-filtro-competencia');
-    const selMes = document.getElementById('estadisticas-filtro-mes');
-    const selAno = document.getElementById('estadisticas-filtro-ano');
     const filtroComp = selComp ? selComp.value : 'todas';
-    const filtroMes = selMes ? selMes.value : 'todos';
-    const filtroAno = selAno ? selAno.value : 'todos';
 
     // Filtrar competencias (misma lógica que listarEstadisticasPersonal)
-    const competenciasFiltradas = competencias.filter(comp => {
-        if (filtroComp !== 'todas' && Number(comp.id) !== Number(filtroComp)) return false;
-        if (filtroMes !== 'todos' && comp.fechaInicio) {
-            if (Number(filtroMes) !== (new Date(comp.fechaInicio).getMonth() + 1)) return false;
-        }
-        if (filtroAno !== 'todos' && comp.fechaInicio) {
-            if (Number(filtroAno) !== new Date(comp.fechaInicio).getFullYear()) return false;
-        }
-        return true;
-    });
+    const periodoMod = window.__CDA_MODULES__.periodo;
+    const competenciasFiltradas = periodoMod.filtrarPorPeriodo(
+        competencias.filter(comp => filtroComp === 'todas' || Number(comp.id) === Number(filtroComp)),
+        estadisticasPeriodoSel,
+        c => c.fechaInicio
+    );
     competenciasFiltradas.sort((a, b) => new Date(a.fechaInicio) - new Date(b.fechaInicio));
 
     // Agrupar asistencia del personal usando .reduce()
@@ -3242,11 +3309,7 @@ async function imprimirReporteAsistencia() {
     const txtComp = filtroComp === 'todas'
         ? 'Todas las competencias'
         : (selComp ? (selComp.options[selComp.selectedIndex]?.textContent.trim() || 'Todas las competencias') : 'Todas las competencias');
-    const mesesNombres = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
-    const txtMes = filtroMes === 'todos'
-        ? 'Todos los meses'
-        : (selMes ? (selMes.options[selMes.selectedIndex]?.textContent.trim() || 'Todos los meses') : 'Todos los meses');
-    const txtAno = filtroAno === 'todos' ? 'Todos los años' : String(filtroAno);
+    const txtPeriodo = periodoMod.resumenSeleccion(estadisticasPeriodoSel);
 
     // 2) Formatear la fecha/hora exacta del reporte (es-AR)
     const fechaFormateada = formatearFechaHoraReporte(fechaReporte);
@@ -3273,7 +3336,7 @@ async function imprimirReporteAsistencia() {
             <h1>Estadísticas de Asistencia de Personal</h1>
             <p class="reporte-sub">Análisis de asistencia y participación del personal por competencia</p>
             <div class="reporte-filtros">
-                <strong>Filtros aplicados:</strong> Competencia: ${escapeHtml(txtComp)} | Mes: ${escapeHtml(txtMes)} | Año: ${escapeHtml(txtAno)}
+                <strong>Filtros aplicados:</strong> Competencia: ${escapeHtml(txtComp)} | Período: ${escapeHtml(txtPeriodo)} | Competencias incluidas: ${competenciasFiltradas.length}
             </div>
             <table class="reporte-tabla">
                 <thead>
