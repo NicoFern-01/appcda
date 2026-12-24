@@ -21,3 +21,7 @@ Antes de agregar o cambiar lecturas, escrituras, listeners, lápidas, adjuntos o
 - Escribir solo si el dato cambió; evitar sincronizar en cada pestaña o recarga sin límite de frecuencia.
 - Preferir lecturas cacheadas o incrementales a releer colecciones completas.
 - No guardar archivos ni base64 grandes dentro de documentos.
+
+## Normas ISO 27001 / ISO 5055
+
+Seguir el "Marco de normas ISO" del CLAUDE.md global antes de programar. Herramientas del proyecto: `npm run lint` (ESLint + eslint-plugin-security; debe dar 0 errores, los avisos son deuda conocida), `npm run audit:prod` (sin vulnerabilidades altas en dependencias de producción) y CI en `.github/workflows/calidad.yml`. Dependabot semanal. Cualquier cambio de funcionamiento exigido por estas normas se consulta primero al usuario.

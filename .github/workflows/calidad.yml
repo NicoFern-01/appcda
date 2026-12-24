@@ -1,0 +1,44 @@
+# Controles automaticos de calidad y seguridad (ISO/IEC 5055 / ISO/IEC 27001 A.8.8, A.8.28).
+# No despliega nada: el deploy sigue siendo manual (gh-pages). Solo lee el codigo.
+name: Calidad y seguridad
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  estatico:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Analisis estatico (falla solo con errores; los avisos son deuda conocida)
+        run: npm run lint
+      - name: Vulnerabilidades de dependencias de produccion (alta o critica)
+        run: npm run audit:prod
+      - name: Build
+        run: npm run build
+
+  # Suite completa (~17 min). Se lanza a mano desde la pestana Actions.
+  e2e:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --workers=1

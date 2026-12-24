@@ -2,6 +2,18 @@
 
 > **Mantener actualizado al finalizar cada sesión de código** (ver `.clinerules`).
 
+## Sesión 24/12/2026: auditoría de innerHTML (paso 2 ISO 5055/27001) — sin cambios en la app
+- Nueva herramienta `tools/audit-innerhtml.mjs` (`npm run audit:innerhtml`, solo lectura; usa espree de ESLint): analiza 315 sumideros HTML (innerHTML/outerHTML/insertAdjacentHTML) de app.js, db.js y src. 262 sin expresiones dudosas; 53 sumideros / 98 expresiones quedaron como candidatos y se revisaron a mano (agente Explore + verificación propia).
+- Resultado: ningún texto libre (nombre, descripción, categoría, ubicación, etc.) llega sin escapar. Todo lo marcado era número/índice, literal, id vía idParaOnclick/escapeHtml(JSON.stringify), o HTML armado con escapeHtml. `color` del calendario sale de PALETA_CATEGORIAS (constante). document.write de visor de adjuntos y de imprimirRendicion: todo escapado; adjunto solo data: URL y MIME permitido (sin SVG).
+- Hallazgos menores (no explotables, sin corregir, pendientes de OK): (1) app.js:8454 `rolesBadge[u.rol]` / `rolesNombres[u.rol]` aceptan claves heredadas de Object (p.ej. rol "constructor"): usar `Object.hasOwn`. (2) app.js:11845 `imprimirRendicion` no controla que `window.open` devuelva null (ventana bloqueada → TypeError sin mensaje).
+- Límite: análisis estático de patrones; no prueba el flujo de datos de extremo a extremo. Costo Firebase: 0.
+
+## Sesión 23/12/2026 (e): ISO 27001 / 5055 — herramientas de calidad y seguridad (sin tocar la app)
+- Revisión manual contra ISO 27001 (controles técnicos) e ISO 5055 informada al usuario; no es certificación.
+- Nuevo: `eslint.config.js` (ESLint 10 + @eslint/js + globals + eslint-plugin-security, solo devDependencies), scripts `lint` y `audit:prod`, `.github/workflows/calidad.yml` (lint + audit prod + build en cada push/PR; e2e manual), `.github/dependabot.yml`. Resultado: `npm run lint` 0 errores / 714 avisos (deuda: no-undef en app.js por globales, no-unused-vars en db.js, complejidad, etc.); `audit:prod` 0 vulnerabilidades; build OK. `npm audit` completo: 15 (todas en firebase-tools, solo herramienta).
+- Reglas permanentes agregadas a `~/.claude/CLAUDE.md` y al CLAUDE.md del proyecto (marco ISO antes de programar; preguntar si cambia el funcionamiento).
+- Pendiente (requiere OK por cambiar comportamiento): migrar onclick inline y quitar 'unsafe-inline' de la CSP; auditar innerHTML; registro de accesos/permisos; SECURITY.md. Workflow de GitHub no probado localmente.
+
 ## Sesión 23/12/2026 (d): interruptor sin saltos + selector de correo en Designaciones
 - Causa del interruptor brusco: `html.theme-swap *{transition:none!important}` anulaba la animación del slider al cambiar de tema. styles.css: excepción con mayor especificidad para `.theme-slider` y el contenedor. (El círculo verde que veía el usuario era la versión desplegada anterior.)
 - Designaciones: `#designaciones-proveedor-mail` (mailto / Gmail / Outlook / Microsoft 365 / Yahoo web), recordado en localStorage `cda_designaciones_proveedor_mail` (0 Firebase). Webmail abre ventana de redacción con bcc/asunto/cuerpo; si el texto supera 1800 caracteres se copia al portapapeles y el cuerpo trae nota + enlace (individual y mensual). Archivos: designacionesPersonalService.js, index.html, styles.css, tests/correo-y-tema.spec.js (nuevo, 2/2 ok); designaciones-personal 3/3 ok.

@@ -8451,7 +8451,7 @@ async function listarUsuarios() {
                 ${esElMismo ? '<span class="badge badge-info" style="font-size:0.7rem;margin-left:0.5rem;">Yo</span>' : ''}
             </td>
             <td>${escapeHtml(u.nombre)}</td>
-            <td><span class="badge ${rolesBadge[u.rol]}">${rolesNombres[u.rol] || escapeHtml(u.rol)}</span></td>
+            <td><span class="badge ${Object.hasOwn(rolesBadge, u.rol) ? rolesBadge[u.rol] : ''}">${Object.hasOwn(rolesNombres, u.rol) ? rolesNombres[u.rol] : escapeHtml(u.rol)}</span></td>
             <td><span class="badge ${u.activo ? 'badge-active' : 'badge-inactive'}">${u.activo ? 'Activo' : 'Inactivo'}</span></td>
             <td style="text-align:right;">
                 <button class="action-btn" data-accion="editar" title="Editar"><i class="fa-solid fa-pen-to-square"></i></button>
@@ -11842,6 +11842,7 @@ async function imprimirRendicion() {
     html += `</body></html>`;
 
     const win = window.open('', '_blank');
+    if (!win) { mostrarToast('El navegador bloqueó la ventana emergente. Permitila para imprimir.', 'error'); return; }
     win.document.write(html);
     win.document.close();
     win.print();

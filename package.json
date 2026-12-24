@@ -8,14 +8,21 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "lint": "eslint .",
+    "audit:innerhtml": "node tools/audit-innerhtml.mjs",
+    "audit:prod": "npm audit --omit=dev --audit-level=high",
     "predeploy": "npm run build",
     "deploy": "gh-pages -d dist",
     "deploy:rules": "firebase deploy --only firestore:rules"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.63.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-security": "^4.2.1",
     "firebase-tools": "^15.31.0",
     "gh-pages": "^6.3.0",
+    "globals": "^17.15.1",
     "vite": "^6.3.5",
     "vite-plugin-static-copy": "^4.1.1"
   }
